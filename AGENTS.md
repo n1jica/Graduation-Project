@@ -1,14 +1,14 @@
 # AGENTS.md — 毕设协作与动态构想中枢
 
 > **定位**：笔记库（`c:\Users\xuzhe\Documents\Obsidian Vault`）与代码库（`D:\Graduation Project`）共同遵守的**单一事实源（SSOT）**，两处同步维护。用于防长上下文漂移、明确有效方向与废弃假设、规范双 Agent 协作。
-> **最后更新**：2026-12-11｜**软上限**：**< 16 KB**（平台硬上限 24,000 bytes；超限将历史日志外移至 `00-毕设总览与MOC/`）。**禁止添加 YAML frontmatter。**
+> **最后更新**：2026-12-12｜**软上限**：**< 16 KB**（平台硬上限 24,000 bytes；超限将历史日志外移至 `00-毕设总览与MOC/`）。**禁止添加 YAML frontmatter。**
 
 ---
 
 ## 1. 项目画像与沟通约束
 
 - **课题**：本科毕设《面向自主科研的知识发现工具调用研究》（作者：徐喆，非 CS/非生信本科生，**研究生方向：智慧医疗**｜导师：秦欣老师）
-- **双仓分工**：笔记与文献库在 `c:\Users\xuzhe\Documents\Obsidian Vault`；**代码仓库在 `D:\Graduation Project`**（暂不预先构思完整目录结构，随基线复现渐进补充，先提交 `AGENTS.md`）。
+- **双仓分工**：笔记与文献库在 `c:\Users\xuzhe\Documents\Obsidian Vault`；**代码仓库在 `D:\Graduation Project`**（远端 `n1jica/Graduation-Project`，严格执行 `.gitignore`、功能分支开发与任务单交付）。
 - **算力与环境**：**云算力按需租卡**（后续需要时适配单卡 `4B–8B LoRA` SFT，避开重型多卡在线 RL）；本地 Windows + PowerShell 5.1（**禁 `&&`**，改用分条调用或 `;`）。
 - **沟通风格**：客观、坦诚、批判（直指论文瑕疵、混淆变量与方案风险）；严格区分**原文已核验事实**与**待验证假设**；CS/RL 术语先给**大白话 + 类比**再对公式；引用文件给可点击 `file:///` 链接（正斜杠，空格转 `%20`）。
 
@@ -68,7 +68,11 @@
   - `[x]` **MAS-ProVe** (`2602.03053v2`, ICML'26) → `02-自主科研系统/MAS-ProVe.md`。`Judge` 赢 24/36、`FARE-20B` 赢 11/18；**GAIA `Summary` 压掉当前步 5/6 垫底**；上下文切换 43.8% 排名变化；开环择优对 `0/3` 题仅 8.1%（7/86）全救活。
   - `[x]` **BiomniBench** (bioRxiv'26-05) → `03-评测基准与数据集/BiomniBench.md`。100 题生医 6 维 A/B/C Rubric（`C9` 负分 `0/-5/-10`）；Harness 差（+13.5）> 代差（+3.8）；`Method selection` 44–67% 垫底；`DeepSeek V3.2` 零 few-shot 塌缩（`κ=0.40`）。
   - `[-]` **ToolPRMBench** (`2601.12294`) → 筛查降级（JSON API 错位，仅借采样思路）。
-  - `[ ]` **ScienceAgentBench** (`2410.05080`) / P1 重点（`AutoSDT`、`DABstep`、`BixBench` 等）按基线复现需要补读。
+  - `[ ]` **ScienceAgentBench** (`2410.05080`) / P1 重点按基线复现需要补读。
+- **第三轮 · 基线选型与耦合评测（12-11 初筛入库）**：
+  - `[x]` **DiscoveryAgent** (`2611.21950`, Stanford Zou 组, MIT) → `02-自主科研系统/DiscoveryAgent.md`（**精读完成 · 锁定 `DA-Auto` 精简复刻范式**）。嵌套双环（`Director` ReAct+XML/`<<STOP>>`）+ 双模式文献（含本地封闭模式）+ `Execution`（占调用 87.5–94.6%）+ `ACE` 三代理经验记忆/`Active+Passive` 程序记忆 + 双轨 Checkpoint；`DA-Auto` 在 `StarEmbed` 86.23% 第一、`ProteinGym` 第 3 但与 `Coding agent loop` 无显著差（`p≥0.21`）且 Round 6 偷下测试集；轮中 `4.6` Reviewer 仅纯文本、无消融，真实案例暴露 `CD*` 伪同源、漏注释深度、p-hacking、强行因果与天文 26.7% 重叠。
+  - `[ ]` **BioDiscoveryAgent** (`2405.17631`, Stanford Leskovec 组, MIT) → `02-自主科研系统/BioDiscoveryAgent.md`（初筛 **★★☆☆☆ 略读参考**）。虽完整开源，但主循环**无通用 Python 分析沙盒**、锁死在 CRISPR 选基因且有旧代码 bitrot。
+  - `[x]` **ResearchClawBench** (`2606.07591`, InternScience, **AAAI 2027**) → `03-评测基准与数据集/ResearchClawBench.md`（**源码核验完成 · 锁定为主评测基准**）。40 核心题+17 扩展题/10 学科，单题打包 `related_work/*.pdf`（3–4 篇）+ `data/` + 隐藏 `target_study/` 与多模态 `RADS` Rubric（50=匹配论文，Claude Code 21.5）；纯 Python+Flask 轻量无强制 Docker，`Life_000`/`Life_001` 纯 CPU 秒跑；实测 `run_task.py` 存在 Windows `$(cat)` 坑（改 `--workspace` 绕开），`score.py` 不审代码目录（正好由 Phase-2 PRM 补齐接地率）。
 
 ---
 
@@ -76,10 +80,10 @@
 
 | ID | 待决问题 | 当前倾向 / 候选 | 状态 | 阻塞依赖 |
 | :---: | :--- | :--- | :---: | :--- |
-| **D0** | **基线科研智能体选型与复现（当前最优先）** | 候选须同时覆盖**阅读文献工具 + 数据分析工具**：① `Robin` 文献+数据分析精简闭环；② `Biomni` CodeAct + 文献工具；③ `PaperQA2` + `ReAct` 双工具基线；④ `AstaBench` 科研基线 | **`OPEN · P0`** | 与用户沟通敲定 |
-| **D1** | 文献工具具体形态 | 本地/在线学术检索 + 论文阅读工具（如 `PaperQA2` 风格工具、Semantic Scholar/PubMed/arXiv API 或本地文献库）；评测时区分开放科研 vs 封闭防泄题模式 | **`MANDATORY`** | 随 `D0` 基线一并确定 |
-| **D2** | Phase-2 PRM / Verifier 创新点 | 保留 `L0 硬检 + L1 环境感知 Verifier（DataPRM 范式）+ 直接诊断反馈` 方案；届时可先接开源 `DataPRM-4B` MVP，进阶云单卡 `4B LoRA` SFT | `PHASE-2` | 待 `D0` 基线跑通 |
-| **D3** | 评测基准搭配 | 须兼顾**含文献任务**（如 `AstaBench` 文献/综合任务、开放科研 case）与**数据分析工作流评测**（`DiscoveryBench` `DB-REAL Test` + `BiomniBench-DA` 15–30 题临床统计轻量子集衔接智慧医疗） | `OPEN` | 随 `D0` 基线敲定 |
+| **D0** | **基线科研智能体选型与复现（当前最优先）** | **锁定：`DiscoveryAgent` 全自动 `DA-Auto` 精简复刻版**（剥离 Claude SDK/Perplexity，保留嵌套双环 + 双模式文献 + Python 沙盒 + 双层记忆 + 双轨 Checkpoint + 可开关 `4.6` Reviewer；原生适配 `ResearchClawBench` `--workspace` 契约） | **`LOCKED · P0`** | `TASK-01` 交由 `6.3astra` 在功能分支实现并验收 |
+| **D1** | 文献工具具体形态 | **锁定双模式文献工具**：① 本地封闭 `related_work/` PDF 解析+检索+开局背景综述（`pypdf` 纯本地零泄题，`TASK-01` 首发）；② 免费学术 API（Semantic Scholar/PubMed/arXiv，硬开关默认关，`TASK-02` 补齐） | **`LOCKED · MANDATORY`** | 随 `TASK-01` 落地本地模式 |
+| **D2** | Phase-2 PRM / Verifier 创新点 | 在 `DA-Auto` 检查点与 `4.6` 纯文本 Reviewer 处叠加 **`L0` 硬检 + `L1` 环境感知 Verifier（`DataPRM` 范式）+ 直接诊断反馈**，补齐 `score.py` 不审代码的盲区，缩小 `DA-Auto` 与 `DA-Steer` 差距 | `PHASE-2` | 待 `D0` 基线跑通 |
+| **D3** | 评测基准搭配 | **锁定主基准：`ResearchClawBench`**（首批 CPU 冒烟/联调选 **`Life_000` + `Life_001`**，贴合智慧医疗）；**次要 OOD 副测**：`BiomniBench-DA` 轻量子集 / `DiscoveryBench` 按需补跑 | **`LOCKED · PRIMARY`** | 随 `TASK-01` 跑通后接入评测 |
 
 ---
 
@@ -92,19 +96,19 @@
 用户 (徐喆) ⇄ Antigravity（直接助手 / 大脑 / 架构与协调者）
                       │  沟通敲定规格、转译任务单、验收把关
                       ▼
-               Codex / gpt6.2sol（代码实现者，负责 D:\Graduation Project 具体编码）
+               Codex / 6.3astra（代码实现者，负责 D:\Graduation Project 具体编码）
 ```
 
 1. **Antigravity（直接助手与大脑）**：
    - 直接与用户讨论并敲定整体框架、基线选型、模块边界与实验设计；
-   - 负责将用户的想法和指令**转译为清晰、直接、无歧义的工程任务单**，与 `gpt6.2sol`（Codex）沟通后交由其编码实现；
-   - 负责代码方向审查、对齐研究目标，并作为**唯一协调者**维护更新两处 `AGENTS.md` 及 Obsidian 总表/MOC。
-2. **Codex / `gpt6.2sol`（代码实现者）**：
-   - 严格依据 Antigravity 转递且沟通确认后的方案，在 `D:\Graduation Project` 实现、调试具体代码；
-   - 不擅自偏离已敲定的框架路线或重写未被指派的模块。
+   - 负责将用户的想法和指令**转译为清晰、直接、无歧义的工程任务单**（落盘至 `docs/tasks/TASK-XX.md`），与 `6.3astra` 沟通后交由其编码实现；
+   - 负责代码方向审查、分支验收合并，并作为**唯一协调者**维护更新两处 `AGENTS.md` 及 Obsidian 总表/MOC。
+2. **Codex / `6.3astra`（代码实现者）**：
+   - 严格依据 Antigravity 转递且沟通确认后的任务单，在 `D:\Graduation Project` **独立功能分支（`feat/task-XX-...`）**上实现与调试具体代码；
+   - 不擅自偏离已敲定的框架路线、不直接强改 `main` 或重写未被指派的模块/文档。
 
-### 7.2 面向 Codex / `gpt6.2sol` 的反过度防御性编程硬约束（CRITICAL）
-> **核心要求：务必避免 `gpt6.2sol`（Codex）出现过强的防御性倾向（Over-defensiveness）。**
+### 7.2 面向 Codex / `6.3astra` 的反过度防御性编程与仓库治理硬约束（CRITICAL）
+> **核心要求：务必避免 `6.3astra` 出现过强的防御性倾向（Over-defensiveness），同时严守仓库卫生。**
 
 1. **Fail-Fast，严禁滥用防御性吞错**：
    - 禁止在科研实验代码里到处包宽泛 `try / except Exception` 静默吞掉异常、返回空值或擅自伪造 fallback / mock 数据；
@@ -126,18 +130,15 @@
 
 ## 8. 仓库与工具速查
 
-- **代码仓库**：`D:\Graduation Project`（Git 仓库，初始仅纳入 `AGENTS.md`，目录结构待基线敲定后渐进补充）
+- **代码仓库**：`D:\Graduation Project`（Git `main` 保护主分支 + 功能分支 `feat/task-XX-*` 开发；`.gitignore` 屏蔽 `.env`/`.venv/`/`workspaces/`/`runs/`/`benchmarks/` 大数据；任务单存 `docs/tasks/`）
 - **笔记仓库**：`c:\Users\xuzhe\Documents\Obsidian Vault`（`00-毕设总览与MOC/`｜`02-自主科研系统/`｜`03-评测基准与数据集/`｜`04-开源工具与工程/`｜`99-模板与术语表/`）
 - **本地工具**：`Git 2.54.0`（`user.name=xuzhe8630`，`GCM 2.7.3`，未装 `gh` CLI）；未装 `PyMuPDF/pypdf`（读 PDF 用原生 `read_file`）；已装 `Pillow`；Zotero API `http://127.0.0.1:23119/connector/saveItems`（集合 `22`）。
 
 ---
 
-## 9. 变更日志（Changelog）
+## 9. 变更日志（Changelog，早期 `12-03`–`12-08` 见 `00-毕设总览与MOC/AGENTS变更历史归档.md`）
 
 | 日期 | 变更摘要 | 触发原因 |
 | :--- | :--- | :--- |
-| `2026-12-03` | 确立宏观状态机 + 微观 ReAct 方案；获导师 6 条反馈；放开纯 API 限制；导入 15 篇文献至 Zotero | 第一次中期汇报 |
-| `2026-12-06` | 完成 `DataPRM` (`2604.24198v2`) 精读归档 | 第二轮 P0 精读 |
-| `2026-12-07` | 排除 Kosmos 世界模型；归档 `VPR`、`MAS-ProVe`、`BiomniBench`；初始化 `AGENTS.md` | 第二轮 P0 精读与防漂移 |
-| `2026-12-08` | 筛查降级 `ToolPRMBench`；生成二轮 HTML 汇报与演讲稿；实测核查 `zjunlp/DataMind/dataprm/` 开源清单 | 第二轮汇报准备 |
-| `2026-12-11` | **重大方向更新**：导师定性**必须加入阅读文献工具**（禁纯数据挖掘），**PRM 定位为后续创新点**；当前阶段聚焦**敲定一种科研智能体基线并实现复现**；确立 **Antigravity（大脑/架构）+ Codex/`gpt6.2sol`（编码，严禁过度防御）** 双 Agent 治理规则；于 `D:\Graduation Project` 建立独立代码 Git 仓库并同步 `AGENTS.md` | 导师最新指导与建仓启动 |
+| `2026-12-11` | **重大方向更新与第三轮初筛**：导师定性必含阅读文献工具、PRM 定位为 Phase-2 创新点、当前聚焦基线复现；确立双 Agent 协作规则并建仓 `D:\Graduation Project`（远端 `n1jica/Graduation-Project`）；完成 `DiscoveryAgent`（★★★★★）与 `BioDiscoveryAgent`（★★☆☆☆）源码初筛 | 导师新定调、建仓及基线初筛 |
+| `2026-12-12` | **锁定基线与主基准，启动协作复现**：完成 `DiscoveryAgent` 全文精读与 `ResearchClawBench`（AAAI 2027）源码/样题核验；正式锁定 **`D0 = DA-Auto 精简复刻`**、**`D1 = 本地 PDF+在线双模式文献工具`**、**`D3 = ResearchClawBench`（首选 `Life_000/001`）**；切换代码协作者为 **`6.3astra`**，建立代码仓 `.gitignore`/`.env.example`/`README.md` 与首张工程任务单 `TASK-01`，归档早期日志控体积 | 精读与基准核验收口、正式进入 Phase-1 协作编码 |

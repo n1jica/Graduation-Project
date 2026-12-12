@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Secrets & local env
+.env
+.env.*
+!.env.example
+
+# Benchmark downloads & heavy run outputs (NEVER commit to Git)
+benchmarks/
+workspaces/
+runs/
+da_auto_trace/
+*.log
+
+# Large scientific binary / data artifacts outside tests
+*.h5
+*.hdf5
+*.pt
+*.pth
+*.parquet
+*.zip
+*.tar.gz
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
