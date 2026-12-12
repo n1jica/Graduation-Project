@@ -1,0 +1,17 @@
+api_base: https://api.openai.com/v1
+director_model: gpt-4o-mini
+execution_model: gpt-4o-mini
+memory_model: gpt-4o-mini
+# Estimated USD per million tokens. Adjust for your endpoint.
+prompt_usd_per_million: 0.15
+completion_usd_per_million: 0.60
+temperature: 0.2
+seed: 42
+max_rounds: 2
+max_queries_per_round: 6
+compact_after_chars: 24000
+execution_timeout_sec: 120
+enable_exploratory_round: true
+enable_text_reviewer: false
+review_every_n_queries: 3
+allow_online_literature: false
