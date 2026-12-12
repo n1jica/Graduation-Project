@@ -1,0 +1,254 @@
+import json
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from PIL import Image
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+from da_auto.config import load_config
+from da_auto.llm import LLM
+from da_auto.loop import direct, final_report, parse_action, run
+from da_auto.memory import _validate_numbers, update_memory
+from da_auto.tools.executor import execute
+from da_auto.tools.literature import Literature
+
+
+CONFIG = Path(__file__).parents[1] / "configs/da_auto_default.yaml"
+
+
+def make_workspace(root):
+    (root / "INSTRUCTIONS.md").write_text("Describe the sample mean.", encoding="utf-8")
+    (root / "data").mkdir()
+    (root / "data/sample.csv").write_text("x\n2\n5\n", encoding="utf-8")
+    (root / "related_work").mkdir()
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=300, height=200)
+    font = DictionaryObject({NameObject(k): NameObject(v) for k, v in
+                             [("/Type", "/Font"), ("/Subtype", "/Type1"), ("/BaseFont", "/Helvetica")]})
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+    stream = DecodedStreamObject()
+    stream.set_data(b"BT /F1 12 Tf 20 100 Td (Arithmetic mean for samples) Tj ET")
+    page[NameObject("/Contents")] = stream
+    writer.write(root / "related_work/paper.pdf")
+
+
+@pytest.fixture
+def workspace(tmp_path):
+    make_workspace(tmp_path)
+    return tmp_path
+
+
+PLOT = """import csv
+import matplotlib.pyplot as plt
+with open('data/sample.csv') as f:
+    values = [int(row['x']) for row in csv.DictReader(f)]
+print('mean =', sum(values) / len(values))
+plt.plot(values)
+plt.savefig('report/images/mean.png')
+"""
+
+
+class Stub:
+    def __init__(self, actions):
+        self.chat = self.completions = self
+        self.actions = iter(actions)
+        self.calls = []
+
+    def create(self, messages, **kwargs):
+        role = messages[0]["content"].split()[-1]
+        prompt = messages[1]["content"]
+        self.calls.append((role, prompt))
+        if role == "director":
+            text = next(self.actions)
+        else:
+            text = {
+                "literature": "Background [paper.pdf#1:1]",
+                "hypothesis": "Test if the mean exceeds zero.",
+                "execution": PLOT,
+                "reviewer": "Discuss sample size.",
+                "compaction": "Earlier evidence [paper.pdf#1:1]",
+                "round_report": "Small sample.\nConclusion: mean = 3.5, n = 2.",
+                "memory": "Small sample.",
+                "report": "## Method\nAverage.\n## Results\n3.5\n![Mean](images/mean.png)\n"
+                          "## Discussion\nSmall sample.",
+            }[role]
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))],
+                               usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5))
+
+
+def test_smoke_offline(workspace):
+    cfg = replace(load_config(CONFIG), max_rounds=1, max_queries_per_round=3,
+                  compact_after_chars=10, enable_text_reviewer=True, review_every_n_queries=2)
+    stub = Stub(["Inspect. <literature>arithmetic</literature>",
+                 "<execution>Compute mean and plot.</execution>", "<<STOP>>",
+                 "<literature>paper.pdf#1</literature>", "<<STOP>>"])
+    run(workspace, cfg, LLM(cfg, stub))
+    assert "Arithmetic mean" in stub.calls[0][1]
+    prompts = [p for role, p in stub.calls if role == "director"]
+    assert "Discuss sample size." in prompts[2] and "mean = 3.5" in prompts[2]
+    assert "Inspect." not in prompts[3] and "n = 2" in prompts[3]
+    trace = workspace / "da_auto_trace"
+    for r, count in enumerate([3, 2]):
+        folder = trace / f"round_{r:02d}"
+        for q in range(1, count + 1):
+            base = folder / f"query_{q:02d}"
+            assert base.with_suffix(".md").stat().st_size
+            entry = json.loads(base.with_suffix(".json").read_text(encoding="utf-8"))
+            assert entry["query"] == q
+            if q == 1:
+                assert entry["request"] in {"arithmetic", "paper.pdf#1"}
+                assert "Arithmetic mean" in entry["observation"]
+            if entry["tool"] == "execution":
+                assert "returncode=0" in entry["observation"]
+                assert "mean = 3.5" in entry["observation"]
+        for name in ("round_report.md", "memory_after.md"):
+            assert "3.5" in (folder / name).read_text(encoding="utf-8")
+    stats = json.loads((trace / "run_summary.json").read_text(encoding="utf-8"))
+    assert stats["usage"]["director"]["prompt_tokens"] == 50
+    assert stats["usage"]["reviewer"]["completion_tokens"] == 5
+    assert stats["usage"]["compaction"]["model"] == cfg.memory_model
+    assert stats["cost_usd"] > 0 and stats["config"]["seed"] == cfg.seed
+    assert (workspace / "code/r00_q02.py").is_file()
+    for kind in ("active", "passive"):
+        assert "r00_q02.py" in (workspace / f"outputs/_procedural_{kind}.md").read_text()
+    assert "![Mean](images/mean.png)" in (workspace / "report/report.md").read_text()
+    with Image.open(workspace / "report/images/mean.png") as image:
+        assert image.format == "PNG"
+        image.verify()
+
+
+def test_xml():
+    assert parse_action("Think <unknown/> <literature> a </literature><execution>b</execution>") == (
+        "literature", "a")
+    assert parse_action("<execution> </execution><<STOP>>") == ("stop", "")
+    cfg = load_config(CONFIG)
+    assert direct(LLM(cfg, Stub(["bad", "<<STOP>>"])), "plan")[1] == "stop"
+    stub = Stub(["bad", "<execution>oops</literature>", "<<STOP>>"])
+    with pytest.raises(ValueError, match="Invalid Director"):
+        direct(LLM(cfg, stub), "plan")
+    assert len(stub.calls) == 2
+
+
+def test_missing_report_image(workspace):
+    cfg = load_config(CONFIG)
+    (workspace / "code").mkdir()
+    images = workspace / "report/images"
+    images.mkdir(parents=True)
+    Image.new("RGB", (8, 8)).save(images / "other.png")
+    with pytest.raises(ValueError, match="existing PNG"):
+        final_report(workspace, LLM(cfg, Stub([])), "Compute mean.", "mean = 3.5")
+    assert not (workspace / "report/report.md").exists()
+
+
+@pytest.mark.parametrize("source", [
+    "open('../outside', 'w')",
+    "open('target_study/answer.txt')",
+    "open('data/sample.csv', 'w')",
+    "from pathlib import Path\nPath('related_work/paper.pdf').unlink()",
+    "import os\nos.replace('data/sample.csv', 'outputs/stolen.csv')",
+], ids=["parent", "hidden", "overwrite", "delete", "rename"])
+def test_path_guard(workspace, source):
+    with pytest.raises(PermissionError):
+        execute(workspace, load_config(CONFIG), source, 1, 1)
+    assert not (workspace / "code/r01_q01.py").exists()
+
+
+def test_dynamic_paths(workspace):
+    cfg = load_config(CONFIG)
+    for source in ["name = 'target_' + 'study'\nopen(name + '/answer.txt')",
+                   "name = 'data/sample.csv'\nopen(name, 'w')",
+                   "from pathlib import Path\np = Path('related_work/paper.pdf')\np.unlink()"]:
+        with pytest.raises(PermissionError, match="DA_AUTO_DENIED"):
+            execute(workspace, cfg, source, 1, 1)
+    assert (workspace / "data/sample.csv").read_text() == "x\n2\n5\n"
+    assert "Arithmetic mean" in Literature(workspace).search("paper.pdf#1:1")
+
+
+def test_absolute_write(workspace):
+    outside = workspace.parent / "outside.csv"
+    with pytest.raises(PermissionError):
+        execute(workspace, load_config(CONFIG), f"open({str(outside)!r}, 'w')", 1, 1)
+    assert not outside.exists()
+
+
+def test_execution_failures(workspace):
+    cfg = replace(load_config(CONFIG), execution_timeout_sec=1)
+    result = execute(workspace, cfg, "raise KeyError('missing')", 1, 1)
+    assert "returncode=1" in result and "KeyError: 'missing'" in result
+    result = execute(workspace, cfg, "import time\ntime.sleep(5)", 1, 2)
+    assert "TimeoutExpired" in result and "returncode=None" in result
+
+
+def test_config_and_literature(workspace):
+    cfg = load_config(CONFIG)
+    assert not cfg.enable_text_reviewer
+    with pytest.raises(NotImplementedError):
+        replace(cfg, allow_online_literature=True)
+    with pytest.raises(ValueError):
+        load_config(workspace / "INSTRUCTIONS.md")
+    for ext in ("md", "txt"):
+        (workspace / f"related_work/note.{ext}").write_text("control group", encoding="utf-8")
+    hits = Literature(workspace).search("control")
+    assert "note.md#1:1" in hits and "note.txt#1:1" in hits
+
+
+def test_scientific_execution(workspace):
+    cfg = load_config(CONFIG)
+    source = r"""import os, sys
+import pandas as pd
+from scipy.stats import tmean
+from sklearn.ensemble import RandomForestRegressor
+
+with open(os.devnull, 'wb') as sink:
+    sink.write(b'discard')
+with open(os.devnull, 'rb') as sink:
+    assert sink.read() == b''
+if os.name == 'nt':
+    open('NuL', 'wb').close()
+    open(r'\\.\NuL', 'wb').close()
+df = pd.read_csv('data/sample.csv')
+model = RandomForestRegressor(n_estimators=2, random_state=42).fit(df[['x']], df.x)
+df['prediction'] = model.predict(df[['x']])
+df.to_excel('outputs/result.xlsx', engine='openpyxl', index=False)
+print('mean =', tmean(pd.read_excel('outputs/result.xlsx', engine='openpyxl').x))
+sys.stdout.buffer.write(b'out\xff')
+sys.stderr.buffer.write(b'err\xff')
+"""
+    result = execute(workspace, cfg, source, 1, 1)
+    assert "returncode=0" in result and "mean = 3.5" in result
+    assert "out\ufffd" in result and "err\ufffd" in result
+    with pytest.raises(PermissionError, match="DA_AUTO_DENIED"):
+        execute(workspace, cfg, r"""import sys
+sys.stderr.buffer.write(b'err\xff')
+name = 'data/sample.csv'
+open(name, 'w')
+""", 1, 2)
+
+
+def test_blank_first_page(workspace):
+    writer = PdfWriter()
+    writer.add_blank_page(width=300, height=200)
+    writer.append(workspace / "related_work/paper.pdf")
+    writer.write(workspace / "related_work/blank-first.pdf")
+    literature = Literature(workspace)
+    prompt = literature.build_seed_report(SimpleNamespace(ask=lambda role, text: text))
+    assert "[blank-first.pdf#2:1] Arithmetic mean" in prompt
+    assert "[paper.pdf#1:1] Arithmetic mean" in prompt
+    assert "blank-first.pdf#1:" not in prompt
+
+
+def test_memory_numbers():
+    evidence = "mean = 3.5, n = 2"
+    notes = "Small sample.\nCheck assumptions."
+    llm = SimpleNamespace(ask=lambda role, text: "1. Small sample.\n2. Check assumptions.")
+    assert evidence in update_memory(evidence, notes, llm)
+    for reply in ("1. Mean = 4.5", "1. SD = 3.5"):
+        llm.ask = lambda role, text: reply
+        with pytest.raises(ValueError, match="changed numeric evidence"):
+            update_memory(evidence, notes, llm)
+    with pytest.raises(ValueError, match="changed numeric evidence"):
+        _validate_numbers(evidence, "n = 2", "")
