@@ -23,10 +23,31 @@ PROTOCOL = (
     "Stop immediately after the closing tag and NEVER simulate Observation: output."
 )
 DIRECTOR_STOP = ["\nObservation:", "Observation:"]
+NO_TOOLS = (
+    "You have NO tools in this step. Output plain Markdown text only; "
+    "NEVER output <tool_calls>, <invoke>, <execution>, or <literature> tags."
+)
+BAD_TOOL_TAG = re.compile(r"<(?:tool_calls|invoke)\b", re.I)
 ACTION = re.compile(
     r"<<STOP>>|<STOP>|<(literature|execution)>((?:(?!</?(?:literature|execution)>).)*?)</\1>",
     re.S,
 )
+
+
+def clean_instructions(text: str) -> str:
+    cleaned = re.sub(r"(?ms)^##[ \t]+Execution Protocol\b.*?(?=^##[ \t]+|\Z)", "", text)
+    cleaned = re.sub(r"(?m)^Now proceed step by step.*$", "", cleaned)
+    return cleaned.strip()
+
+
+def _ask_plain(llm, role: str, prompt: str) -> str:
+    full = f"{prompt}\n\n{NO_TOOLS}"
+    reply = llm.ask(role, full)
+    if BAD_TOOL_TAG.search(reply):
+        reply = llm.ask(role, f"{full}\nInvalid output contained tool XML. Rewrite as plain text only.")
+        if BAD_TOOL_TAG.search(reply):
+            raise ValueError(f"Unexpected tool markup from {role}: {reply[:200]}")
+    return reply
 
 
 def _parse_with_span(text: str) -> tuple[str, str, int]:
@@ -98,9 +119,13 @@ def run_round(root, cfg, llm, papers, r, context):
         checkpoint(root, r, q, director=reply, tool=tool, request=query,
                    observation=observation, review=feedback)
 
-    return llm.ask("round_report", f"{context}\nWrite a short round report. Preserve exact "
-                   "numbers, citations, limitations and null results. Prefix conclusions "
-                   "with 'Conclusion'. Do not invent results.\n" + "\n".join(history))
+    return _ask_plain(
+        llm,
+        "round_report",
+        f"{context}\nWrite a concise Markdown round report. Preserve exact numbers, citations, "
+        "limitations, and null results. Prefix conclusions with 'Conclusion'. Do not invent results.\n"
+        + "\n".join(history),
+    )
 
 
 def final_report(root, llm, instructions, memory):
@@ -114,7 +139,7 @@ def final_report(root, llm, instructions, memory):
             images.add("images/" + path.name)
     if not images:
         raise ValueError("No PNG available for the report")
-    report = llm.ask("report", f"""{instructions}
+    report = _ask_plain(llm, "report", f"""{instructions}
 Write a Markdown paper with ## Method, ## Results and ## Discussion.
 Reference the analysis scripts {scripts}. Use Markdown images ![caption](images/name.png)
 from this list only: {sorted(images)}. Cite evidence from the empirical memory:
@@ -135,15 +160,23 @@ from this list only: {sorted(images)}. Cite evidence from the empirical memory:
 def run(root: Path, cfg: Config, llm: LLM):
     start = perf_counter()
     root = root.resolve(strict=True)
-    instructions = checked_path(root, "INSTRUCTIONS.md").read_text(encoding="utf-8")
+    instructions = clean_instructions(checked_path(root, "INSTRUCTIONS.md").read_text(encoding="utf-8"))
     papers = Literature(root)
     try:
         seed = papers.build_seed_report(llm)
         memory = ""
         for r in range(0 if cfg.enable_exploratory_round else 1, cfg.max_rounds + 1):
             context = f"{instructions}\nLocal background:\n{seed}\nEmpirical memory:\n{memory}"
-            goal = ("Explore data without forming a hypothesis." if r == 0 else
-                    llm.ask("hypothesis", f"{context}\nPropose one new testable hypothesis."))
+            goal = (
+                "Explore data schemas, target distributions, and key correlations cleanly "
+                "(usually 3-5 queries), then output <<STOP>> so hypothesis-driven modeling rounds can begin."
+                if r == 0
+                else _ask_plain(
+                    llm,
+                    "hypothesis",
+                    f"{context}\nPropose one new testable scientific/modeling hypothesis grounded in the data and local literature.",
+                )
+            )
             report = run_round(root, cfg, llm, papers, r, f"{context}\nRound {r}: {goal}")
             folder = f"da_auto_trace/round_{r:02d}"
             write(root, folder + "/round_report.md", report)

@@ -10,7 +10,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from da_auto.config import load_config
 from da_auto.llm import LLM
-from da_auto.loop import direct, final_report, parse_action, run
+from da_auto.loop import clean_instructions, direct, final_report, parse_action, run
 from da_auto.memory import _validate_numbers, update_memory
 from da_auto.tools.executor import execute
 from da_auto.tools.literature import Literature
@@ -197,6 +197,16 @@ def test_execution_failures(workspace):
     assert "returncode=1" in result and "KeyError: 'missing'" in result
     result = execute(workspace, cfg, "import time\ntime.sleep(5)", 1, 2)
     assert "TimeoutExpired" in result and "returncode=None" in result
+
+
+def test_clean_instructions_and_plain_guard():
+    raw = (
+        "## Role\nResearch.\n## Execution Protocol\nStrictly Forbidden: no tool call.\n"
+        "---\n## Workspace\nSave report/report.md.\nNow proceed step by step with tool calls.\n"
+    )
+    cleaned = clean_instructions(raw)
+    assert "Execution Protocol" not in cleaned and "Strictly Forbidden" not in cleaned
+    assert "## Role" in cleaned and "## Workspace" in cleaned and "Now proceed" not in cleaned
 
 
 def test_config_and_literature(workspace):
