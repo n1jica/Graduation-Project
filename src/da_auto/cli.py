@@ -11,6 +11,7 @@ def main():
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--config", type=Path, default=Path("configs/da_auto_default.yaml"))
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
     cfg = load_config(args.config)
     root = args.workspace.resolve(strict=True)
@@ -29,7 +30,7 @@ def main():
         print(f"Local literature only | text reviewer={cfg.enable_text_reviewer}")
         print("Dry run complete. No LLM requests.")
         return
-    run(root, cfg, LLM(cfg))
+    run(root, cfg, LLM(cfg), resume=args.resume)
 
 
 if __name__ == "__main__":

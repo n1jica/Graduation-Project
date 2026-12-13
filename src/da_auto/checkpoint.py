@@ -20,9 +20,25 @@ def checkpoint(root: Path, r: int, q: int, **entry):
     write(root, base + ".md", "\n\n".join(f"## {k}\n{v}" for k, v in entry.items()))
 
 
-def summary(root, cfg, llm, start):
+def load_prior_summary(root: Path, llm) -> float:
+    path = checked_path(root, "da_auto_trace/run_summary.json")
+    if not path.is_file():
+        return 0.0
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for role, stats in data.get("usage", {}).items():
+        rec = llm.usage[role]
+        if "model" in stats:
+            rec["model"] = stats["model"]
+        rec["prompt_tokens"] += int(stats.get("prompt_tokens", 0))
+        rec["completion_tokens"] += int(stats.get("completion_tokens", 0))
+        rec["cost_usd"] += float(stats.get("cost_usd", 0.0))
+    return float(data.get("elapsed_sec", 0.0))
+
+
+def summary(root, cfg, llm, start, prior_elapsed: float = 0.0, resumed: bool = False):
     write(root, "da_auto_trace/run_summary.json", {
         "config": asdict(cfg), "usage": dict(llm.usage),
         "cost_usd": sum(item["cost_usd"] for item in llm.usage.values()),
-        "elapsed_sec": perf_counter() - start,
+        "elapsed_sec": prior_elapsed + (perf_counter() - start),
+        "resumed": resumed,
     })

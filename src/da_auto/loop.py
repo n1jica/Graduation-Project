@@ -1,8 +1,9 @@
+import json
 import re
 from pathlib import Path
 from time import perf_counter
 
-from .checkpoint import checkpoint, summary, write
+from .checkpoint import checkpoint, load_prior_summary, summary, write
 from .config import Config, checked_path, input_files
 from .llm import LLM
 from .memory import update_memory
@@ -93,31 +94,52 @@ Request: {request}""")
     return execute(root, cfg, source, r, q)
 
 
-def run_round(root, cfg, llm, papers, r, context):
-    history = []
+def _load_round_entries(root: Path, r: int) -> tuple[list[str], int, bool]:
+    folder = checked_path(root, f"da_auto_trace/round_{r:02d}")
+    if not folder.is_dir():
+        return [], 1, False
     entries = []
-    for q in range(1, cfg.max_queries_per_round + 1):
-        if len(history) > 1 and sum(map(len, history)) > cfg.compact_after_chars:
-            summary_text = llm.ask("compaction", "Compress past steps, preserving evidence, "
-                                   "errors and source IDs.\n" + "\n".join(history[:-1]))
-            history = [summary_text, history[-1]]
-        prompt = (f"{context}\n{PROTOCOL}\nQuery {q}/{cfg.max_queries_per_round}. "
-                  "Ensure analysis creates a PNG for the final report.\n" + "\n".join(history))
-        reply, tool, query = direct(llm, prompt)
-        if tool == "stop":
-            checkpoint(root, r, q, director=reply, tool=tool, request=query)
+    last_q = 0
+    stopped = False
+    for path in sorted(folder.glob("query_*.json")):
+        entry = json.loads(path.read_text(encoding="utf-8"))
+        last_q = int(entry["query"])
+        if entry.get("tool") == "stop":
+            stopped = True
             break
-        if tool == "literature":
-            observation = papers.search(query)
-        else:
-            observation = analyze(root, cfg, llm, query, r, q)
-        entries.append(f"{reply}\nObservation:\n{observation}")
-        feedback = review(cfg, llm, q, "\n".join(entries))
-        if feedback:
-            entries[-1] += f"\nReview:\n{feedback}"
-        history.append(entries[-1])
-        checkpoint(root, r, q, director=reply, tool=tool, request=query,
-                   observation=observation, review=feedback)
+        block = f"{entry['director']}\nObservation:\n{entry.get('observation', '')}"
+        if entry.get("review"):
+            block += f"\nReview:\n{entry['review']}"
+        entries.append(block)
+    return entries, last_q + 1, stopped
+
+
+def run_round(root, cfg, llm, papers, r, context, resume: bool = False):
+    entries, start_q, stopped = _load_round_entries(root, r) if resume else ([], 1, False)
+    history = list(entries)
+    if not stopped:
+        for q in range(start_q, cfg.max_queries_per_round + 1):
+            if len(history) > 1 and sum(map(len, history)) > cfg.compact_after_chars:
+                summary_text = llm.ask("compaction", "Compress past steps, preserving evidence, "
+                                       "errors and source IDs.\n" + "\n".join(history[:-1]))
+                history = [summary_text, history[-1]]
+            prompt = (f"{context}\n{PROTOCOL}\nQuery {q}/{cfg.max_queries_per_round}. "
+                      "Ensure analysis creates a PNG for the final report.\n" + "\n".join(history))
+            reply, tool, query = direct(llm, prompt)
+            if tool == "stop":
+                checkpoint(root, r, q, director=reply, tool=tool, request=query)
+                break
+            if tool == "literature":
+                observation = papers.search(query)
+            else:
+                observation = analyze(root, cfg, llm, query, r, q)
+            entries.append(f"{reply}\nObservation:\n{observation}")
+            feedback = review(cfg, llm, q, "\n".join(entries))
+            if feedback:
+                entries[-1] += f"\nReview:\n{feedback}"
+            history.append(entries[-1])
+            checkpoint(root, r, q, director=reply, tool=tool, request=query,
+                       observation=observation, review=feedback)
 
     return _ask_plain(
         llm,
@@ -157,31 +179,53 @@ from this list only: {sorted(images)}. Cite evidence from the empirical memory:
     write(root, "report/report.md", report)
 
 
-def run(root: Path, cfg: Config, llm: LLM):
+def run(root: Path, cfg: Config, llm: LLM, resume: bool = False):
     start = perf_counter()
     root = root.resolve(strict=True)
+    prior_elapsed = load_prior_summary(root, llm) if resume else 0.0
     instructions = clean_instructions(checked_path(root, "INSTRUCTIONS.md").read_text(encoding="utf-8"))
     papers = Literature(root)
     try:
-        seed = papers.build_seed_report(llm)
+        seed_path = checked_path(root, "da_auto_trace/literature_seed.md")
+        if resume and seed_path.is_file():
+            seed = seed_path.read_text(encoding="utf-8").strip()
+        else:
+            seed = papers.build_seed_report(llm)
+            write(root, "da_auto_trace/literature_seed.md", seed)
         memory = ""
         for r in range(0 if cfg.enable_exploratory_round else 1, cfg.max_rounds + 1):
+            folder = f"da_auto_trace/round_{r:02d}"
+            mem_path = checked_path(root, folder + "/memory_after.md")
+            if resume and mem_path.is_file():
+                memory = mem_path.read_text(encoding="utf-8").strip()
+                continue
             context = f"{instructions}\nLocal background:\n{seed}\nEmpirical memory:\n{memory}"
-            goal = (
-                "Explore data schemas, target distributions, and key correlations cleanly "
-                "(usually 3-5 queries), then output <<STOP>> so hypothesis-driven modeling rounds can begin."
-                if r == 0
-                else _ask_plain(
+            goal_path = checked_path(root, folder + "/goal.md")
+            round_dir = checked_path(root, folder)
+            if resume and goal_path.is_file():
+                goal = goal_path.read_text(encoding="utf-8").strip()
+            elif resume and round_dir.is_dir() and any(round_dir.glob("query_*.json")):
+                goal = "Continue and finish the in-progress hypothesis from the saved queries below."
+            elif r == 0:
+                goal = (
+                    "Explore data schemas, target distributions, and key correlations cleanly "
+                    "(usually 3-5 queries), then output <<STOP>> so hypothesis-driven modeling rounds can begin."
+                )
+            else:
+                goal = _ask_plain(
                     llm,
                     "hypothesis",
                     f"{context}\nPropose one new testable scientific/modeling hypothesis grounded in the data and local literature.",
                 )
-            )
-            report = run_round(root, cfg, llm, papers, r, f"{context}\nRound {r}: {goal}")
-            folder = f"da_auto_trace/round_{r:02d}"
-            write(root, folder + "/round_report.md", report)
+            write(root, folder + "/goal.md", goal)
+            report_path = checked_path(root, folder + "/round_report.md")
+            if resume and report_path.is_file():
+                report = report_path.read_text(encoding="utf-8").strip()
+            else:
+                report = run_round(root, cfg, llm, papers, r, f"{context}\nRound {r}: {goal}", resume=resume)
+                write(root, folder + "/round_report.md", report)
             memory = update_memory(memory, report, llm)
             write(root, folder + "/memory_after.md", memory)
         final_report(root, llm, instructions, memory)
     finally:
-        summary(root, cfg, llm, start)
+        summary(root, cfg, llm, start, prior_elapsed=prior_elapsed, resumed=resume)
