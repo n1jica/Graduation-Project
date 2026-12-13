@@ -13,7 +13,7 @@ class LLM:
             key = os.getenv("AGENT_API_KEY")
             if not key:
                 raise ValueError("Missing AGENT_API_KEY")
-            client = OpenAI(api_key=key, base_url=cfg.api_base, max_retries=0)
+            client = OpenAI(api_key=key, base_url=cfg.api_base, max_retries=2)
         self.client = client
         self.usage = defaultdict(lambda: dict(prompt_tokens=0, completion_tokens=0, cost_usd=0.0))
 
