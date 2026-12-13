@@ -209,6 +209,39 @@ def test_clean_instructions_and_plain_guard():
     assert "## Role" in cleaned and "## Workspace" in cleaned and "Now proceed" not in cleaned
 
 
+def test_resume_from_incomplete_round(workspace):
+    cfg = replace(load_config(CONFIG), max_rounds=1, max_queries_per_round=3)
+
+    class FailOnRound1Query2(Stub):
+        def create(self, messages, **kwargs):
+            role = messages[0]["content"].split()[-1]
+            prompt = messages[1]["content"]
+            if role == "director" and "Round 1:" in prompt and "Query 2/3" in prompt:
+                raise RuntimeError("402 Insufficient Balance")
+            return super().create(messages, **kwargs)
+
+    stub1 = FailOnRound1Query2([
+        "<execution>Compute mean and plot.</execution>", "<<STOP>>",
+        "<literature>arithmetic</literature>",
+    ])
+    with pytest.raises(RuntimeError, match="402"):
+        run(workspace, cfg, LLM(cfg, stub1))
+    assert (workspace / "da_auto_trace/round_00/memory_after.md").is_file()
+    assert (workspace / "da_auto_trace/round_01/query_01.json").is_file()
+    assert not (workspace / "da_auto_trace/round_01/query_02.json").exists()
+    prior_cost = json.loads((workspace / "da_auto_trace/run_summary.json").read_text())["cost_usd"]
+
+    stub2 = Stub(["<<STOP>>"])
+    run(workspace, cfg, LLM(cfg, stub2), resume=True)
+    roles = [role for role, _ in stub2.calls]
+    assert "literature" not in roles and "hypothesis" not in roles and "execution" not in roles
+    assert roles.count("director") == 1
+    assert (workspace / "da_auto_trace/round_01/query_02.json").is_file()
+    assert (workspace / "report/report.md").is_file()
+    final_stats = json.loads((workspace / "da_auto_trace/run_summary.json").read_text())
+    assert final_stats["resumed"] is True and final_stats["cost_usd"] > prior_cost
+
+
 def test_config_and_literature(workspace):
     cfg = load_config(CONFIG)
     assert not cfg.enable_text_reviewer
