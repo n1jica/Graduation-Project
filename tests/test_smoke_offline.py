@@ -125,8 +125,24 @@ def test_xml():
     assert parse_action("Think <unknown/> <literature> a </literature><execution>b</execution>") == (
         "literature", "a")
     assert parse_action("<execution> </execution><<STOP>>") == ("stop", "")
+    assert parse_action("Done.\n<STOP>") == ("stop", "")
     cfg = load_config(CONFIG)
     assert direct(LLM(cfg, Stub(["bad", "<<STOP>>"])), "plan")[1] == "stop"
+    hallucinated = ("Rationale.\n<execution>Compute stats.</execution>\n"
+                    "Observation:\nFAKE R^2=0.99\nreport/report.md written")
+    seen_kwargs = []
+    stub_h = Stub([hallucinated])
+    orig_create = stub_h.create
+
+    def capture_create(**kwargs):
+        seen_kwargs.append(kwargs)
+        return orig_create(**kwargs)
+
+    stub_h.create = capture_create
+    reply, tool, query = direct(LLM(cfg, stub_h), "plan")
+    assert (tool, query) == ("execution", "Compute stats.")
+    assert reply.endswith("</execution>") and "FAKE" not in reply and "Observation:" not in reply
+    assert seen_kwargs[0]["stop"] == ["\nObservation:", "Observation:"]
     stub = Stub(["bad", "<execution>oops</literature>", "<<STOP>>"])
     with pytest.raises(ValueError, match="Invalid Director"):
         direct(LLM(cfg, stub), "plan")

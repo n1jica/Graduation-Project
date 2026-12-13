@@ -11,29 +11,50 @@ from .tools.executor import execute
 from .tools.literature import Literature
 
 
-PROTOCOL = ("Give a brief rationale and exactly one action: <literature>keywords or "
-            "file.pdf#page:fragment</literature>, <execution>analysis request</execution>, "
-            "or <<STOP>> to end this round.")
-ACTION = re.compile(r"<<STOP>>|<(literature|execution)>((?:(?!</?(?:literature|execution)>).)*?)</\1>", re.S)
+PROTOCOL = (
+    "Give a brief rationale and exactly one action: "
+    "<literature>keywords or file.pdf#page:fragment</literature>, "
+    "<execution>concise natural-language analysis request (do NOT write full Python code here; "
+    "the execution agent writes the code)</execution>, "
+    "or <<STOP>> to end this round. "
+    "Use <literature> when you need domain methods, baselines, or mechanisms from local papers. "
+    "Note: report/report.md is generated automatically after all rounds finish; during a round only "
+    "gather evidence, run analyses, and save PNG plots to report/images/. "
+    "Stop immediately after the closing tag and NEVER simulate Observation: output."
+)
+DIRECTOR_STOP = ["\nObservation:", "Observation:"]
+ACTION = re.compile(
+    r"<<STOP>>|<STOP>|<(literature|execution)>((?:(?!</?(?:literature|execution)>).)*?)</\1>",
+    re.S,
+)
 
 
-def parse_action(text: str) -> tuple[str, str]:
+def _parse_with_span(text: str) -> tuple[str, str, int]:
     for match in ACTION.finditer(text):
-        if match[0] == "<<STOP>>":
-            return "stop", ""
+        if match[0] in {"<<STOP>>", "<STOP>"}:
+            return "stop", "", match.end()
         if match[2].strip():
-            return match[1], match[2].strip()
+            return match[1], match[2].strip(), match.end()
     raise ValueError(f"Invalid Director action: {text}")
 
 
+def parse_action(text: str) -> tuple[str, str]:
+    tool, query, _ = _parse_with_span(text)
+    return tool, query
+
+
 def direct(llm, prompt):
-    reply = llm.ask("director", prompt)
+    reply = llm.ask("director", prompt, stop=DIRECTOR_STOP)
     try:
-        action = parse_action(reply)
+        tool, query, end = _parse_with_span(reply)
     except ValueError:
-        reply = llm.ask("director", f"{prompt}\nInvalid response: {reply}\nCorrect format. {PROTOCOL}")
-        action = parse_action(reply)
-    return reply, *action
+        reply = llm.ask(
+            "director",
+            f"{prompt}\nInvalid response: {reply}\nCorrect format. {PROTOCOL}",
+            stop=DIRECTOR_STOP,
+        )
+        tool, query, end = _parse_with_span(reply)
+    return reply[:end].strip(), tool, query
 
 
 def analyze(root, cfg, llm, request, r, q):
@@ -98,10 +119,14 @@ Write a Markdown paper with ## Method, ## Results and ## Discussion.
 Reference the analysis scripts {scripts}. Use Markdown images ![caption](images/name.png)
 from this list only: {sorted(images)}. Cite evidence from the empirical memory:
 {memory}""")
-    for section in ("Method", "Results", "Discussion"):
-        if not re.search(rf"^#{{1,6}}[ \t]+{section}s?\b", report, re.I | re.M):
-            raise ValueError(f"Missing {section} heading")
-    links = set(re.findall(r"!\[[^\]]*\]\(([^)]*)\)", report))
+    for name, pat in [
+        ("Method", r"^#{1,6}[ \t]+(?:\d+(?:\.\d+)*\.?[ \t]+)?(?:methods?|methodology)\b"),
+        ("Results", r"^#{1,6}[ \t]+(?:\d+(?:\.\d+)*\.?[ \t]+)?results?\b"),
+        ("Discussion", r"^#{1,6}[ \t]+(?:\d+(?:\.\d+)*\.?[ \t]+)?(?:discussion|conclusions?)\b"),
+    ]:
+        if not re.search(pat, report, re.I | re.M):
+            raise ValueError(f"Missing {name} heading")
+    links = {link.removeprefix("./") for link in re.findall(r"!\[[^\]]*\]\(([^)]*)\)", report)}
     if not links or not links <= images:
         raise ValueError(f"Expected existing PNG references, got {links}")
     write(root, "report/report.md", report)
