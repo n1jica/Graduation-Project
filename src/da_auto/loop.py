@@ -8,7 +8,7 @@ from .config import Config, checked_path, input_files
 from .llm import LLM
 from .memory import update_memory
 from .reviewer import review
-from .tools.executor import execute
+from .tools.executor import execute_with_status
 from .tools.literature import Literature
 
 
@@ -18,7 +18,9 @@ PROTOCOL = (
     "<execution>concise natural-language analysis request (do NOT write full Python code here; "
     "the execution agent writes the code)</execution>, "
     "or <<STOP>> to end this round. "
-    "Use <literature> when you need domain methods, baselines, or mechanisms from local papers. "
+    "Local background contains only brief excerpts. Before choosing a domain model, physical "
+    "or statistical formula, key feature or baseline, verify missing details in the local catalog "
+    "using <literature>keywords</literature> or <literature>paper.pdf#page</literature>. "
     "Note: report/report.md is generated automatically after all rounds finish; during a round only "
     "gather evidence, run analyses, and save PNG plots to report/images/. "
     "Stop immediately after the closing tag and NEVER simulate Observation: output."
@@ -83,15 +85,34 @@ def analyze(root, cfg, llm, request, r, q):
     active = checked_path(root, "outputs/_procedural_active.md")
     guide = active.read_text(encoding="utf-8") if active.exists() else ""
     files = [p.relative_to(root).as_posix() for p in input_files(root, "data")]
-    source = llm.ask("execution", f"""Return only a standalone Python script, no Markdown.
+    prompt = f"""Return only a complete standalone Python script, no Markdown.
 Working directory is the workspace. Read local inputs only. No network or subprocesses.
-Write only outputs/ and report/images/. Save plots as PNG. Print key results. Seed: {cfg.seed}.
+Write ONLY to outputs/ and report/images/ (NEVER create or write files in code/; this script is already saved in code/ automatically).
+Keep the script concise (<300 lines), focused on this single request, and use n_jobs=1. Save plots as PNG. Print key results. Seed: {cfg.seed}.
 Previous executions (details in outputs/_procedural_passive.md):
 {guide}
 Data: {files}
-Request: {request}""")
-    source = re.sub(r"^```(?:python)?\s*|\s*```$", "", source)
-    return execute(root, cfg, source, r, q)
+Request: {request}"""
+    repair = ""
+    for attempt in range(cfg.max_exec_repairs + 1):
+        source = llm.ask("execution", prompt + repair)
+        source = re.sub(r"^```(?:python)?\s*|\s*```$", "", source)
+        suffix = f"_fix{attempt}" if attempt else ""
+        rc, obs = execute_with_status(root, cfg, source, r, q, suffix=suffix)
+        if rc is None:
+            return obs
+        if rc == 0:
+            return f"[Auto-repaired after {attempt} attempt(s)]\n{obs}" if attempt else obs
+        if attempt == cfg.max_exec_repairs:
+            return f"[Execution failed after {1 + attempt} attempts]\n{obs}"
+        repair = f"""
+Fix only the error while preserving the entire original analysis. Never silently drop
+requested features, invent fallback results or fabricate data to bypass the error.
+Failed script:
+{source}
+Observation:
+{obs[-4000:]}
+Return only the complete corrected standalone Python script, no Markdown."""
 
 
 def _load_round_entries(root: Path, r: int) -> tuple[list[str], int, bool]:
@@ -199,7 +220,11 @@ def run(root: Path, cfg: Config, llm: LLM, resume: bool = False):
             if resume and mem_path.is_file():
                 memory = mem_path.read_text(encoding="utf-8").strip()
                 continue
-            context = f"{instructions}\nLocal background:\n{seed}\nEmpirical memory:\n{memory}"
+            context = (f"{instructions}\nLocal background (brief excerpts only):\n{seed}"
+                       f"\nLocal literature catalog:\n{papers.catalog()}\nEmpirical memory:\n{memory}")
+            if r >= 1:
+                context += ("\nFlag missing model, formula, feature or baseline details for "
+                            "verification with <literature> during this round before analysis.")
             goal_path = checked_path(root, folder + "/goal.md")
             round_dir = checked_path(root, folder)
             if resume and goal_path.is_file():

@@ -2,6 +2,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from PIL import Image
@@ -10,7 +11,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from da_auto.config import load_config
 from da_auto.llm import LLM
-from da_auto.loop import clean_instructions, direct, final_report, parse_action, run
+from da_auto.loop import analyze, clean_instructions, direct, final_report, parse_action, run
 from da_auto.memory import _validate_numbers, update_memory
 from da_auto.tools.executor import execute
 from da_auto.tools.literature import Literature
@@ -91,6 +92,7 @@ def test_smoke_offline(workspace):
     prompts = [p for role, p in stub.calls if role == "director"]
     assert "Discuss sample size." in prompts[2] and "mean = 3.5" in prompts[2]
     assert "Inspect." not in prompts[3] and "n = 2" in prompts[3]
+    assert "paper.pdf: 1 nonempty" in prompts[3] and "<literature>keywords" in prompts[3]
     trace = workspace / "da_auto_trace"
     for r, count in enumerate([3, 2]):
         folder = trace / f"round_{r:02d}"
@@ -286,6 +288,12 @@ sys.stderr.buffer.write(b'err\xff')
 name = 'data/sample.csv'
 open(name, 'w')
 """, 1, 2)
+    loky_res = execute(workspace, cfg, r"""from joblib.externals.loky.backend.context import _count_physical_cores
+print('cores =', _count_physical_cores()[0])
+""", 1, 3)
+    assert "returncode=0" in loky_res and "cores = not found" in loky_res
+    with pytest.raises(PermissionError, match="DA_AUTO_DENIED"):
+        execute(workspace, cfg, "import subprocess\nsubprocess.run(['python', '-c', '1'])", 1, 4)
 
 
 def test_blank_first_page(workspace):
@@ -311,3 +319,104 @@ def test_memory_numbers():
             update_memory(evidence, notes, llm)
     with pytest.raises(ValueError, match="changed numeric evidence"):
         _validate_numbers(evidence, "n = 2", "")
+
+
+def test_hybrid_config_and_cost(monkeypatch, tmp_path):
+    for key in ("API_BASE", "DIRECTOR_MODEL", "EXECUTION_MODEL", "MEMORY_MODEL"):
+        monkeypatch.setenv("AGENT_" + key, "env-" + key)
+    cfg = load_config(CONFIG.with_name("da_auto_deepseek_hybrid.yaml"))
+    assert cfg.api_base == "https://api.deepseek.com"
+    assert cfg.director_model == "deepseek-v4-pro"
+    assert cfg.execution_model == cfg.memory_model == "deepseek-chat"
+    legacy = tmp_path / "legacy.yaml"
+    lines = CONFIG.read_text().splitlines()
+    legacy.write_text("api_base:\nmemory_model: ''\n" + "\n".join(
+        line for line in lines[4:] if not line.startswith("max_exec_repairs:")
+    ))
+    old = load_config(legacy)
+    assert old.api_base == "env-API_BASE" and old.memory_model == "env-MEMORY_MODEL"
+    assert old.director_model == "env-DIRECTOR_MODEL" and old.execution_model == "env-EXECUTION_MODEL"
+    assert old.max_exec_repairs == 2 and old.model_prices == {}
+
+    cfg = replace(cfg, memory_model="other",
+                  model_prices={"deepseek-chat": {"prompt": 1, "completion": 3}})
+    assert type(cfg.model_prices["deepseek-chat"]["prompt"]) is float
+    llm = LLM(cfg, Stub(["<<STOP>>"]))
+    for role in ("director", "hypothesis", "reviewer", "round_report", "report",
+                 "execution", "memory", "compaction", "literature"):
+        llm.ask(role, "test")
+        record = llm.usage[role]
+        if role == "execution":
+            assert record["model"] == "deepseek-chat"
+            assert record["cost_usd"] == pytest.approx(25 / 1e6)
+        else:
+            assert record["model"] == ("other" if role in {"memory", "compaction", "literature"}
+                                       else "deepseek-v4-pro")
+            assert record["cost_usd"] == pytest.approx(16.5 / 1e6)
+
+
+def test_invalid_repair_and_prices():
+    cfg = load_config(CONFIG)
+    for value in (-1, 1.5, True, None):
+        with pytest.raises(ValueError, match="max_exec_repairs"):
+            replace(cfg, max_exec_repairs=value)
+    for rates in (None, {}, {"prompt": 1}, {"prompt": -1, "completion": 0},
+                  {"prompt": 1, "completion": "2"}, {"prompt": True, "completion": 1}):
+        with pytest.raises(ValueError, match="model_prices"):
+            replace(cfg, model_prices={"model": rates})
+
+
+def test_bm25_and_seed(workspace):
+    chunks = ["Intro 黏附", "method for comparison", "method method model",
+              "algorithm equation", "unrelated"]
+    (workspace / "related_work/a.txt").write_text(
+        "".join(chunk.ljust(1600) for chunk in chunks), encoding="utf-8")
+    papers = Literature(workspace)
+    assert papers.catalog().startswith("a.txt: 1 nonempty pages, 5 fragments")
+    hit = papers.search("METHOD", top_k=1)
+    assert hit.startswith("[a.txt#1:3] (bm25=") and "#1:2" not in hit
+    assert "Intro" in papers.search("黏")
+    assert papers.search("meth") == "No local matches."
+    assert "bm25=" not in papers.search("a.txt#1:3")
+    assert papers.search("10..100") == "No local matches."
+    for query in ("../data", r"..\data", "TARGET_STUDY"):
+        with pytest.raises(PermissionError):
+            papers.search(query)
+    prompt = papers.build_seed_report(SimpleNamespace(ask=lambda role, text: text))
+    assert papers.catalog() in prompt and len(prompt) <= 12000
+    assert prompt.count("[a.txt#") == 3 and "[a.txt#1:1]" in prompt
+    assert "[a.txt#1:3]" in prompt and "[a.txt#1:4]" in prompt
+
+
+def test_local_repair(workspace):
+    llm = Mock()
+    llm.ask.side_effect = ["print(missing)", "print(42)"]
+    obs = analyze(workspace, load_config(CONFIG), llm, "compute x", 1, 2)
+    assert obs.startswith("[Auto-repaired after 1 attempt(s)]") and "returncode=0" in obs
+    role, prompt = llm.ask.call_args.args
+    assert role == "execution"
+    assert all(s in prompt for s in ("compute x", "sample.csv", "print(missing)", "NameError"))
+    for suffix in ("", "_fix1"):
+        assert (workspace / f"code/r01_q02{suffix}.py").exists()
+
+
+@pytest.mark.parametrize("limit", [0, 2])
+def test_repair_limit(workspace, limit):
+    llm = Mock()
+    llm.ask.side_effect = [f"raise ValueError({n})" for n in range(limit + 1)]
+    cfg = replace(load_config(CONFIG), max_exec_repairs=limit)
+    obs = analyze(workspace, cfg, llm, "compute x", 1, 1)
+    assert obs.startswith(f"[Execution failed after {limit + 1} attempts]")
+    assert "Traceback" in obs and f"ValueError: {limit}" in obs
+
+
+def test_no_repair_on_timeout_or_denial(workspace):
+    cfg = replace(load_config(CONFIG), execution_timeout_sec=1)
+    llm = Mock()
+    llm.ask.side_effect = ["import time\ntime.sleep(5)", "open('target_study')",
+                           "p = 'data/sample.csv'\nopen(p, 'w')"]
+    assert "TimeoutExpired" in analyze(workspace, cfg, llm, "test", 1, 1)
+    for q in (2, 3):
+        with pytest.raises(PermissionError):
+            analyze(workspace, cfg, llm, "test", 1, q)
+    assert llm.ask.call_count == 3

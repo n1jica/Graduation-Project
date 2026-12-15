@@ -112,10 +112,20 @@ def _install_guard():
             check(args[0], True)
             if event == "os.rename":
                 check(args[1], True)
-        elif event == "subprocess.Popen" and args[0] == "fc-list":
-            raise PermissionError("Use Matplotlib's local font scan")
+        elif event == "subprocess.Popen":
+            cmd = args[1] if len(args) > 1 else None
+            if isinstance(cmd, (list, tuple)) and cmd:
+                head = str(cmd[0])
+            elif isinstance(cmd, str) and cmd.strip():
+                head = cmd.strip().split()[0].strip('"')
+            else:
+                head = str(args[0] or "")
+            head = head.casefold()
+            if head in {"fc-list", "wmic", "lscpu", "sysctl"} or head.endswith(("\\wmic.exe", "/lscpu", "/sysctl")):
+                raise PermissionError("Blocked library hardware/font probe")
+            deny(event)
         elif event in {"os.chdir", "os.link", "os.symlink", "os.system", "os.exec",
-                       "os.posix_spawn", "os.spawn", "subprocess.Popen", "socket.connect",
+                       "os.posix_spawn", "os.spawn", "socket.connect",
                        "socket.getaddrinfo", "os.fork"}:
             deny(event)
         elif event in {"os.listdir", "os.scandir"} and args[0] is not None:
@@ -135,11 +145,16 @@ def _snapshot(root: Path, *folders: str) -> dict:
 
 
 def execute(root: Path, cfg: Config, source: str, round_no: int, query_no: int) -> str:
+    return execute_with_status(root, cfg, source, round_no, query_no)[1]
+
+
+def execute_with_status(root: Path, cfg: Config, source: str, round_no: int,
+                        query_no: int, suffix: str = "") -> tuple[int | None, str]:
     root = root.resolve()
     _preflight(source, root)
     for folder in ("code", "outputs", "report/images"):
         checked_path(root, folder).mkdir(parents=True, exist_ok=True)
-    script = checked_path(root, f"code/r{round_no:02d}_q{query_no:02d}.py")
+    script = checked_path(root, f"code/r{round_no:02d}_q{query_no:02d}{suffix}.py")
     before = _snapshot(root, "data", "related_work")
     previous = _snapshot(root, "outputs", "report/images")
     guard = inspect.getsource(_is_devnull) + "\n" + inspect.getsource(_install_guard)
@@ -149,13 +164,16 @@ def execute(root: Path, cfg: Config, source: str, round_no: int, query_no: int) 
     }}
     env.update(PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1", PYTHONSAFEPATH="1",
                MPLBACKEND="Agg", MPLCONFIGDIR=str(checked_path(root, "outputs/.mpl")),
+               LOKY_MAX_CPU_COUNT="1",
                TMPDIR=str(root / "outputs"), TEMP=str(root / "outputs"), TMP=str(root / "outputs"))
     try:
         proc = subprocess.run([sys.executable, script], cwd=root, env=env, capture_output=True,
                               timeout=cfg.execution_timeout_sec)
-        status = f"returncode={proc.returncode}"
+        rc = proc.returncode
+        status = f"returncode={rc}"
         stdout, stderr = proc.stdout, proc.stderr
     except subprocess.TimeoutExpired as error:
+        rc = None
         status = f"returncode=None TimeoutExpired: {error}"
         stdout, stderr = error.stdout or b"", error.stderr or b""
     finally:
@@ -175,4 +193,4 @@ def execute(root: Path, cfg: Config, source: str, round_no: int, query_no: int) 
     active = checked_path(root, "outputs/_procedural_active.md")
     prior = active.read_text(encoding="utf-8") if active.exists() else ""
     active.write_text((prior + header + "\n")[-1800:], encoding="utf-8")
-    return f"{header}\nstdout:\n{stdout[-3000:]}\nstderr:\n{stderr}"
+    return rc, f"{header}\nstdout:\n{stdout[-3000:]}\nstderr:\n{stderr}"

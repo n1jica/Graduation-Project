@@ -19,8 +19,11 @@ class LLM:
 
     def ask(self, role: str, prompt: str, stop: list[str] | None = None) -> str:
         cfg = self.cfg
-        model = {"execution": cfg.execution_model, "memory": cfg.memory_model,
-                 "compaction": cfg.memory_model}.get(role, cfg.director_model)
+        model = cfg.director_model
+        if role == "execution":
+            model = cfg.execution_model
+        elif role in {"memory", "compaction", "literature"}:
+            model = cfg.memory_model
         kwargs = dict(
             model=model, temperature=cfg.temperature, seed=cfg.seed,
             messages=[{"role": "system", "content": f"DA-Auto role: {role}"},
@@ -34,8 +37,11 @@ class LLM:
         record["model"] = model
         record["prompt_tokens"] += tokens.prompt_tokens
         record["completion_tokens"] += tokens.completion_tokens
-        record["cost_usd"] += (tokens.prompt_tokens * cfg.prompt_usd_per_million
-                               + tokens.completion_tokens * cfg.completion_usd_per_million) / 1e6
+        rates = cfg.model_prices.get(model, {})
+        record["cost_usd"] += (
+            tokens.prompt_tokens * rates.get("prompt", cfg.prompt_usd_per_million)
+            + tokens.completion_tokens * rates.get("completion", cfg.completion_usd_per_million)
+        ) / 1e6
         answer = response.choices[0].message.content
         if not answer or not answer.strip():
             raise ValueError(f"Empty response from {role}")

@@ -1,0 +1,18 @@
+api_base: https://api.deepseek.com
+director_model: deepseek-flash
+execution_model: deepseek-flash
+memory_model: deepseek-flash
+# DeepSeek-Flash (V4.1-Flash) off-peak USD per 1M tokens (peak: 0.30 / 1.20; cache hit: 0.003 / 0.006).
+prompt_usd_per_million: 0.15
+completion_usd_per_million: 0.60
+temperature: 0.2
+seed: 42
+max_rounds: 2
+max_queries_per_round: 8
+compact_after_chars: 48000
+max_exec_repairs: 2
+execution_timeout_sec: 180
+enable_exploratory_round: true
+enable_text_reviewer: false
+review_every_n_queries: 3
+allow_online_literature: false
