@@ -10,6 +10,7 @@ seed: 42
 max_rounds: 2
 max_queries_per_round: 8
 compact_after_chars: 48000
+max_exec_repairs: 2
 execution_timeout_sec: 180
 enable_exploratory_round: true
 enable_text_reviewer: false

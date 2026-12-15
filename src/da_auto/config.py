@@ -1,5 +1,6 @@
+import math
 import os
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 import yaml
@@ -24,10 +25,27 @@ class Config:
     enable_text_reviewer: bool
     review_every_n_queries: int
     allow_online_literature: bool
+    max_exec_repairs: int = 2
+    model_prices: dict[str, dict[str, float]] = field(default_factory=dict)
 
     def __post_init__(self):
         if self.allow_online_literature:
-            raise NotImplementedError("Online literature is reserved for TASK-02")
+            raise NotImplementedError("Online literature is not implemented")
+        if type(self.max_exec_repairs) is not int or self.max_exec_repairs < 0:
+            raise ValueError("max_exec_repairs must be a nonnegative integer")
+        if not isinstance(self.model_prices, dict):
+            raise ValueError("model_prices must be a mapping")
+        prices = {}
+        for model, rates in self.model_prices.items():
+            if not isinstance(model, str) or not model.strip() or not isinstance(rates, dict):
+                raise ValueError(f"Invalid model_prices entry: {model!r}")
+            prices[model] = {}
+            for key in ("prompt", "completion"):
+                rate = rates.get(key)
+                if type(rate) not in (int, float) or not 0 <= rate < math.inf:
+                    raise ValueError(f"Invalid model_prices.{model}.{key}")
+                prices[model][key] = float(rate)
+        object.__setattr__(self, "model_prices", prices)
         for name in ("max_rounds", "max_queries_per_round", "compact_after_chars",
                      "execution_timeout_sec", "review_every_n_queries"):
             if getattr(self, name) <= 0:
@@ -44,8 +62,11 @@ def load_config(path: Path) -> Config:
     if not isinstance(values, dict):
         raise ValueError("Expected a YAML mapping")
     for name in ("api_base", "director_model", "execution_model", "memory_model"):
-        values[name] = os.getenv("AGENT_" + name.upper(), values.get(name))
+        if values.get(name) in (None, ""):
+            values[name] = os.getenv("AGENT_" + name.upper())
     for field in fields(Config):
+        if field.name in ("max_exec_repairs", "model_prices"):
+            continue  # Validated by Config, including when constructed directly.
         value = values.get(field.name)
         if field.type is float and type(value) is int:
             values[field.name] = float(value)

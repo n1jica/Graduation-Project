@@ -1,0 +1,22 @@
+api_base: https://api.deepseek.com
+director_model: deepseek-v4-pro
+execution_model: deepseek-chat
+memory_model: deepseek-chat
+# Reference USD per million tokens. Adjust for endpoint and time of use.
+model_prices:
+  deepseek-v4-pro: {prompt: 0.66, completion: 1.98}
+  deepseek-chat: {prompt: 0.27, completion: 1.10}  # Example estimate only.
+# Fallback for unlisted models.
+prompt_usd_per_million: 0.66
+completion_usd_per_million: 1.98
+temperature: 0.2
+seed: 42
+max_rounds: 2
+max_queries_per_round: 8
+compact_after_chars: 48000
+max_exec_repairs: 2
+execution_timeout_sec: 180
+enable_exploratory_round: true
+enable_text_reviewer: false
+review_every_n_queries: 3
+allow_online_literature: false
