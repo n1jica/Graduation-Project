@@ -1,7 +1,7 @@
 # AGENTS.md — 毕设协作与动态构想中枢
 
 > **定位**：笔记库（`c:\Users\xuzhe\Documents\Obsidian Vault`）与代码库（`D:\Graduation Project`）共同遵守的**单一事实源（SSOT）**，两处同步维护。用于防长上下文漂移、明确有效方向与废弃假设、规范双 Agent 协作。
-> **最后更新**：2026-12-13｜**软上限**：**< 16 KB**（平台硬上限 24,000 bytes；超限将历史日志外移至 `00-毕设总览与MOC/`）。**禁止添加 YAML frontmatter。**
+> **最后更新**：2026-12-16｜**软上限**：**< 16 KB**（平台硬上限 24,000 bytes；超限将历史日志外移至 `00-毕设总览与MOC/`）。**禁止添加 YAML frontmatter。**
 
 ---
 
@@ -34,20 +34,23 @@
 
 ## 3. 两阶段技术路线与架构储备
 
-### Phase 1（首跑已通）：含文献工具的 `DA-Auto` 基线复现与首轮实验记录
-- **基线落地**：已在 `D:\Graduation Project`（`main@297301c`，已推远端）与 `6.3astra` 协作完成 `DA-Auto` 精简复刻（本地 PDF 文献检索/种子综述 + Python 沙盒 + 双层记忆 + Checkpoint + `--resume` 断点续跑 + `max_retries=2`，离线 `pytest` 17/17 通过）。
-- **首轮真实 API 端到端实验（`2026-12-13` · `ResearchClawBench / Life_000_baseline_v3`）**：
-  - **配置与开销**：全 `deepseek-v4-pro`（`configs/da_auto_deepseek_v4_pro.yaml`，`temp=0.2, seed=42, max_rounds=2, max_queries=8`，夜间价 `$0.66/$1.98` 每百万 token）；含 `--resume` 累计耗时 `6377.2 s`、总开销 **\$1.363**（prompt `267,855` / completion `599,082` tokens），其中 `execution` 独占 **\$1.028（75.4%）**、`director` 占 **\$0.194（14.2%）**。
-  - **端到端产物**：退出码 `0`；产出 `report/report.md`（`13,533` 字符，引用 15 张 PNG、0 断链）、22 份脚本、28 张 PNG、25 份 CSV、3 轮 Checkpoint；开局 `literature_seed.md` 读完 3 篇本地 PDF，内环 23 步分布为 `execution=22 / stop=1 / literature=0`。
-  - **核验结论**：准确测得 `184_verified` 最高仅 `304.6 kPa`（`Glass_60s` 全空）、非线性树模型（CV `R² ≈ 0.63–0.68`）胜 Ridge、诚实否决 `ATAC×PEA` 协同假设并指出无法外推至 `>1 MPa`（逆向设计最高预测 `187.49 kPa`）。
-  - **实测暴露的 5 类基线缺陷（直接锚定 Phase-2 PRM 靶点与降本方向）**：① `final_summary_dashboard.png` 右上子图误把 `rank`/`model_abs_diff` 混进单体占比堆叠图且漏画 `CBEA`/`AAm`；② `r02_q02` 遇 `Tanδ`/`Log_Slope` 含 `'/'` 字符串静默丢弃并偷换 `HEA/ATAC` 画假流变图；③ 误判 `ML_ei&pred (1&2&3rounds)_20240408.xlsx` 无非空值（实测 `EI` 119 条最高 `321.19 kPa`、`PRED` 88 条最高 `353.29 kPa`）；④ `r02_q04` 中介系数爆炸至 `-2.59×10⁸ kPa`，Round 2 连续 6/8 步脚本报错空烧成本；⑤ 内环主动 `<literature>` 调用为 `0`（仅依赖首页种子摘要）。
+### Phase 1（已完成至 Phase-1.6 `TASK-03`）：含文献工具的 `DA-Auto` 基线复现与 2×2 消融
+- **框架演进（已全部合入 `main`，离线 `pytest` 48/48 通过，总生产代码 ~1,260 行）**：
+  - `TASK-01`（Phase-1）：`DA-Auto` 精简复刻（PDF 检索/种子综述 + 离线 Python 沙盒 + 双层记忆 + Checkpoint + `--resume`）。
+  - `TASK-02`（Phase-1.5）：Okapi BM25 检索 + 丰富种子/目录 + 有界整脚本修复 + 混合模型定价 + Windows `loky` 探针兼容。
+  - `TASK-03`（Phase-1.6，对齐 `ResearchHarness` 纯文本通用底盘，0 题目特化，未动 `reviewer.py`）：① 确定性工作区 Schema 摘要（`data_only=True`、脏值抽样、同表头合并、已装包清单）；② 产物溯源清单（`attempts/*.json` 追踪最后写入者，过滤失败脏产物）；③ 单文件精确 `SEARCH/REPLACE` 补丁修复与独立记账；④ 连续读页 `#start-end` 与跨角色摘录透传；⑤ 5 分区轮次报告与去噪记忆；⑥ 16 KB 证据驱动终稿生成与过程指标 `metrics`。
+- **`ResearchClawBench / Life_000` 2×2 实测对照（官方 `score.py` + 同裁判 `openai/gpt-5.1`，`temp=0.2, seed=42, max_rounds=2, max_queries=8`，金额按夜间费率折算）**：
+  - Phase-1 `v4-pro`：**RADS `3.30`**（\$1.363 / 6,377 s / 首通 59.1% / 文献 0 次）；暴露混列绘图、静默丢 `'/'`、误判 `ML_ei&pred` 为空、爆炸中介值等 5 类基线缺陷。
+  - Phase-1.5 `flash`：**RADS `2.80`**（\$0.738 / 5,005 s / 首通 40.0% / 11 次失败写脏文件 / 文献 2 次，因 `r00_q01` 丢 3 单体致 Item 1 崩至 5 分）。
+  - **Phase-1.6 `TASK-03` `flash`**：**RADS `6.30`**（**+3.50 / 2.25×**；折算 **\$0.343 (-53.6%)** / 4,319 s / 首通 75.0% / 补丁修复 75% 仅 \$0.008 / 文献 2 次；Item 1 机理达 **`55`** 超越原论文 50 基准，精确去重 300 配方，超过 Table 8 官方 `ResearchHarness` 16 模型均值 `6.11`）。
+  - **Phase-1.6 `TASK-03` `v4-pro`**：**RADS `8.00`**（**+4.70 / 2.42×**；**\$0.721 (-47.1%)** / 4,058 s / 实跑首通 87.5% / 补丁 100% 仅 \$0.009 / 0 脏产物 / 文献 4 次含 3 次连续读页；逼近 `Claude Code 8.20`，达 Table 8 榜首 `ResearchHarness+DS 10.15` 的 78.8%）。实测复现 `BiomniBench` 规律（Harness 升级 >> 单换强模型），同时残余 2 类靶点：① Round 0 跨表重复致 GBR CV `R²=0.915` 虚高；② 报告第 101 行截断占位符 `9.*`（真值 `9.4481`）。
 
-### Phase 2（后续叠加创新点）：分级门限 + 环境感知 PRM 直接诊断反馈闭环
-- 在跑通的基线上叠加关键出口核验（保留 12-07/12-08 调研共识）：
-  - **L0 确定性硬门控（0 token, ~100% 准）**：拦截 join 行数异常/空子群/全 NaN、扫描草稿样本量/效应值/p 值回溯沙盒日志（防 `AstaBench` 16% 报告吹牛）、区分 `TOOL_ERROR` 与 `VALID_REFUTATION`；
-  - **L1 环境感知 Verifier（`DataPRM` 范式）**：沙盒探测代码 + `{1.0, 0.5, 0.0}` 宽容接地错 + `BiomniBench` `C9` 负分防编造 + 实锤诊断 `c_t`；
-  - **直接反馈闭环铁律**：无沙盒实锤不打回；上下文遵守 `MAS-ProVe` 原则 **“压历史、保当前”**（禁摘要当前待检代码/数值）；局部重试 `K ≤ 2` + `≤1` 次对照原题定向回退；**严禁按 p 值显著性打回**；
-  - **诚实错误边界**：L0 抓浅层工程错 → L1 攻关中层契约漏步/偷懒（`C.2/C.3`）与可探测统计前提（正态性/样本量/病人级聚合防伪重复）→ `C.1` 冷门高阶方法替换留作失败边界分析。
+### Phase 2（下一阶段创新点）：分级门限 + 环境感知 PRM 闭环验收
+- 在关键出口（关键执行步 / 轮次收口 `reviewer.py` / 最终报告）叠加证据驱动三态闸门：
+  - **L0 确定性硬门控（0 token, ~100% 准）**：全绿才放行；拦截 join 行数异常/空子群/全 NaN、扫描草稿样本量/指标/占位符（如 `9.*`）回溯可信 CSV/日志（防 `AstaBench` 16% 吹牛）、区分 `TOOL_ERROR` 与 `VALID_REFUTATION`；
+  - **L1 环境感知 PRM（`DataPRM` 范式）**：沙盒探针 + `{1.0 放行, 0.5 带备注放行, 0.0 致命错}` + `BiomniBench` `C9` 负分防编造 + 实锤诊断 `c_t`；
+  - **闭环验收与止损铁律**：**无沙盒实锤不打回**（纯文本 `0.0` 降级为 `0.5`）；上下文 **“压历史、保当前”**（`MAS-ProVe`）；局部重试 `K ≤ 2` + `≤1` 次定向回退（超限保留 `0.5`，仍为实锤 `0.0` 则经 `artifacts.py` 隔离摘除）；**严禁按 p 值显著性打回**；
+  - **诚实错误边界**：L0 抓浅层工程与数值错 → L1 攻关静默泄漏/契约漏步/统计前提 → `C.1` 冷门高阶方法替换留作失败边界分析。
 
 ---
 
@@ -78,10 +81,10 @@
 
 | ID | 待决问题 | 当前倾向 / 候选 | 状态 | 阻塞依赖 |
 | :---: | :--- | :--- | :---: | :--- |
-| **D0** | **基线科研智能体选型与复现（当前最优先）** | **已落地：`DA-Auto` 精简复刻版（`main@297301c`）**；已完成 `Life_000` 全流程真 API 首跑（\$1.363），下一步做异构降本配置（大脑 `v4-pro` + 执行切轻模型）并扩展 `Life_001` | **`V1 DONE · P0`** | 待出 `RADS` 基线分与异构降本配置 |
-| **D1** | 文献工具具体形态 | **双模式文献工具**：① 本地封闭 `related_work/` PDF 解析/检索/开局综述已落地跑通（实测内环主动检索 0 次，后续调优 prompt 提高耦合）；② 免费学术 API（默认关，`TASK-02` 补齐） | **`V1 DONE · MANDATORY`** | 提升内环检索触发率；按需补在线 API |
-| **D2** | Phase-2 PRM / Verifier 创新点 | 在检查点与 Reviewer 处叠加 **`L0` 硬检 + `L1` 环境感知 Verifier + 直接诊断反馈**，直击 `Life_000` 首跑实测暴露的混列绘图、静默丢特征、误判空表与爆炸中介值 | `PHASE-2` | 待 `Life_000/001` 基线 `RADS` 分落盘 |
-| **D3** | 评测基准搭配 | **锁定主基准：`ResearchClawBench`**（已稀疏下载 `Life_000` + `Life_001`，`Life_000` 产物已产出）；**次要 OOD 副测**：`BiomniBench-DA` / `DiscoveryBench` 按需补跑 | **`LOCKED · PRIMARY`** | 接入官方 `score.py`（视觉裁判如 `deepseek-flash` + `structai`）出 `RADS` 分 |
+| **D0** | **基线科研智能体选型与复现（Phase-1 收口）** | **Phase-1.6 `TASK-03` 已合入 `main`**：`Life_000` 2×2 消融已对齐 `ResearchHarness` 水准（`Pro: 3.30→8.00`、`Flash: 2.80→6.30`，成本均近腰斩），可转入 Phase-2 或按需补测 `Life_001/003` | **`PHASE-1 DONE`** | 按需扩展跨题验证后切入 Phase-2 |
+| **D1** | 文献工具具体形态 | **本地封闭文献工具已完备**：BM25 + 连续读页 `#start-end` + 跨角色摘录透传（`Life_000` Pro 触发 4 次、直接贡献 Item 2 `+18` 分）；在线学术 API 仍默认关闭防泄题 | **`V1.6 DONE · MANDATORY`** | 保持封闭评测防泄题；按需补在线 API |
+| **D2** | Phase-2 PRM / Verifier 创新点 | 在关键出口叠加 **`L0` 硬门控 + `L1` 环境感知 PRM 三态闭环验收**，直击 `Life_000` 残余的跨表重复泄漏（`R²=0.915` 虚高）与报告截断符 `9.*` | **`NEXT · ACTIVE`** | 待定 L1 裁判路线（强模型 Few-shot vs `4B LoRA`） |
+| **D3** | 评测基准搭配 | **主基准 `ResearchClawBench` + 官方 `openai/gpt-5.1` 裁判已跑通**（对齐原论文 Sec. 4.1 裁判型号）；已落盘 `Life_000` 4 组 `RADS` 分与 `Life_001` 本地数据 | **`LOCKED · RUNNING`** | 后续可扩 `Life_001` / `Life_003` 与 `BiomniBench-DA` 副测 |
 
 ---
 
@@ -101,7 +104,7 @@
 
 - **代码仓库**：`D:\Graduation Project`（Git `main` 保护主分支 + 功能分支 `feat/task-XX-*` 开发；`.gitignore` 屏蔽 `.env`/`.venv/`/`workspaces/`/`runs/`/`benchmarks/` 大数据；任务单存 `docs/tasks/`）
 - **笔记仓库**：`c:\Users\xuzhe\Documents\Obsidian Vault`（`00-毕设总览与MOC/`｜`02-自主科研系统/`｜`03-评测基准与数据集/`｜`04-开源工具与工程/`｜`99-模板与术语表/`）
-- **本地工具**：`Git 2.54.0`（`GCM 2.7.3`，未装 `gh` CLI）；`Python 3.13.3`（`D:\pythoninterpreter`，已装 `openai 3.68.0`/`pypdf 7.3.1`/`python-dotenv 1.2.4`/`Pillow`/`da_auto 0.1.0`）；`Codex CLI 0.177.1`（`gpt-6.3-astra`）；`MiKTeX pdftotext`；Zotero API `http://127.0.0.1:23119/connector/saveItems`（集合 `22`）。
+- **本地工具**：`Git 2.54.0`（`GCM 2.7.3`，未装 `gh` CLI）；`Python 3.13.3`（`D:\pythoninterpreter`，已装 `openai`/`pypdf`/`python-dotenv`/`Pillow`/`structai 0.1.24`/`shap 0.54.1`/`umap-learn 0.6.0`/`lifelines 0.30.3`/`da_auto 0.1.0`）；`Codex CLI 0.177.1`（`gpt-6.3-astra`）；`MiKTeX pdftotext`；OpenRouter `openai/gpt-5.1` 裁判；Zotero API `http://127.0.0.1:23119/connector/saveItems`（集合 `22`）。
 
 ---
 
@@ -110,4 +113,6 @@
 | 日期 | 变更摘要 | 触发原因 |
 | :--- | :--- | :--- |
 | `2026-12-12` | **锁定基线与主基准，启动协作复现**：完成 `DiscoveryAgent` 全文精读与 `ResearchClawBench`（AAAI 2027）核验；锁定 `D0/D1/D3`；切换代码协作者为 `6.3astra`，建好代码仓基建与 `TASK-01` | 精读与基准核验收口、进入 Phase-1 编码 |
-| `2026-12-13` | **完成 Phase-1 基线落地与 `Life_000` 首轮真 API 端到端实跑**：验收合入 `TASK-01` 及 4 项联调修复（停词截断、协议清洗、`--resume` 断点续跑、`max_retries=2`）并推送 `origin/main`（`297301c`）；用 `deepseek-v4-pro` 跑通 `Life_000_baseline_v3`（\$1.363 / `report.md`+15 图 0 断链），实测锁定 5 类基线缺陷与成本瓶颈（`execution` 占 75.4%） | 首轮基线实验收官与问题归档 |
+| `2026-12-13` | **完成 Phase-1 基线落地与 `Life_000` 首轮实跑**：合入 `TASK-01`（`297301c`），用 `deepseek-v4-pro` 跑通 `Life_000_baseline_v3`（\$1.363 / 0 断链），锁定 5 类缺陷 | 首轮基线实验收官 |
+| `2026-12-15` | **完成 `TASK-02`（Phase-1.5）、官方 `GPT-5.1` 裁判接入与第三轮汇报**：合入 BM25/局部修复/定价修复（`32a4de8`）；跑通 `Life_000_enhanced_flash`（\$0.738）；经 OpenRouter `openai/gpt-5.1` 出分（`3.30` / `2.80`）并产出双部分 HTML 进展报告 | 阶段评测与导师汇报 |
+| `2026-12-16` | **完成 `TASK-03`（Phase-1.6）升级、2×2 消融验证并归并 `main`**：与 `gpt-6.3-astra high` 落地 6 大通用底盘（48/48 单测）；同裁判 `GPT-5.1` 实测 `Life_000` 跃升至 **`Pro 8.00`（-47.1% 成本）**、**`Flash 6.30`（-53.6% 成本）**，站稳 `ResearchHarness` 水准并明确 Phase-2 PRM 三态闭环验收标准 | Phase-1 基线全面收口、准备切入 Phase-2 |
