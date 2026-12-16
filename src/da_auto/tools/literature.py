@@ -17,6 +17,7 @@ class Literature:
         root = root.resolve(strict=True)
         self.fragments = {}
         self.documents = {}
+        self.pages: dict[str, list[str]] = {}
         for path in input_files(root, "related_work"):
             ext = path.suffix.lower()
             if ext == ".pdf":
@@ -26,6 +27,7 @@ class Literature:
             else:
                 continue
             name = path.relative_to(root / "related_work").as_posix()
+            self.pages[name] = pages
             self.documents[name] = []
             for page, text in enumerate(pages, 1):
                 for start in range(0, len(text), 1600):
@@ -92,14 +94,30 @@ class Literature:
                 seen.add(identity)
         return llm.ask("literature", prompt)
 
+    def read_pages(self, name: str, start: int, end: int, *, max_chars: int = 12000) -> str:
+        if name not in self.pages:
+            raise PermissionError(f"Outside local catalog: {name}")
+        pages = self.pages[name]
+        if not 1 <= start <= end <= len(pages):
+            return "No local matches."
+        result = ""
+        for n in range(start, end + 1):
+            result += ("\n" if result else "") + f"[{name}#{n}] {pages[n - 1]}"
+            if len(result) > max_chars:
+                marker = f"\n[TRUNCATED: {name}#{start}-{end}]"
+                return result[:max(0, max_chars - len(marker))] + marker[:max_chars]
+        return result
+
     def search(self, query: str, top_k: int = 5) -> str:
         if ("target_study" in query.casefold()
                 or ".." in PurePosixPath(query).parts
                 or ".." in PureWindowsPath(query).parts):
             raise PermissionError(query)
-        if re.fullmatch(r".+#\d+(?::\d+)?", query):
-            keys = [k for k in self.fragments if k == query or k.startswith(query + ":")]
-        else:
-            return "\n".join(f"[{k}] (bm25={score:.4f}) {self.fragments[k]}"
-                             for k, score in self._rank(query)[:max(0, top_k)]) or "No local matches."
-        return "\n".join(f"[{k}] {self.fragments[k]}" for k in keys) or "No local matches."
+        if match := re.fullmatch(r"(.+)#(\d+)(?:-(\d+))?", query):
+            if match[1] not in self.pages:
+                return "No local matches."
+            return self.read_pages(match[1], int(match[2]), int(match[3] or match[2]))
+        if re.fullmatch(r".+#\d+:\d+", query):
+            return f"[{query}] {self.fragments[query]}" if query in self.fragments else "No local matches."
+        return "\n".join(f"[{k}] (bm25={score:.4f}) {self.fragments[k]}"
+                         for k, score in self._rank(query)[:max(0, top_k)]) or "No local matches."

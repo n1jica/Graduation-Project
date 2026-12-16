@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "da_auto"
 version = "0.1.0"
 requires-python = ">=3.10"
-dependencies = ["openai>=1", "pypdf", "pyyaml", "python-dotenv", "pytest"]
+dependencies = ["openai>=1", "pypdf", "pyyaml", "python-dotenv", "pytest", "pandas", "openpyxl"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -17,10 +17,13 @@ class LLM:
         self.client = client
         self.usage = defaultdict(lambda: dict(prompt_tokens=0, completion_tokens=0, cost_usd=0.0))
 
-    def ask(self, role: str, prompt: str, stop: list[str] | None = None) -> str:
+    def ask(self, role: str, prompt: str, stop: list[str] | None = None, *,
+            repair: bool = False) -> str:
         cfg = self.cfg
         model = cfg.director_model
-        if role == "execution":
+        if repair:
+            role = "execution_repair"
+        if role in {"execution", "execution_repair"}:
             model = cfg.execution_model
         elif role in {"memory", "compaction", "literature"}:
             model = cfg.memory_model
@@ -35,6 +38,7 @@ class LLM:
         tokens = response.usage
         record = self.usage[role]
         record["model"] = model
+        record["calls"] = record.get("calls", 0) + 1
         record["prompt_tokens"] += tokens.prompt_tokens
         record["completion_tokens"] += tokens.completion_tokens
         rates = cfg.model_prices.get(model, {})

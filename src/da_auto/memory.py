@@ -1,11 +1,30 @@
 import re
 
 
+def _partition(text):
+    active, superseded = [], set()
+    title = ""
+    for line in text.splitlines():
+        if line.startswith("## "):
+            title = re.sub(r"^\d+(?:\.\d+)*\.?\s+", "", line[3:].strip()).rstrip(":").casefold()
+            if title in {"superseded results", "failed or unresolved attempts"}:
+                active.append("Limitation: " + title + " excluded from current evidence.")
+                continue
+        if title == "superseded results":
+            superseded.add(line.strip().lstrip("-* "))
+        elif title != "failed or unresolved attempts":
+            active.append(line)
+    return active, superseded
+
+
 def update_memory(previous: str, report: str, llm) -> str:
-    merged = "\n".join(dict.fromkeys((previous + "\n" + report).splitlines()))
+    current, superseded = _partition(report)
+    prior, _ = _partition(previous)
+    prior = [line for line in prior if line.strip().lstrip("-* ") not in superseded]
+    merged = "\n".join(dict.fromkeys(prior + current))
     keep, notes = [], []
     for line in merged.splitlines():
-        if re.search(r"\d|conclusion|finding|结论|发现", line, re.I):
+        if re.search(r"\d|conclusion|finding|^Limitation:|null result|negative result|结论|发现", line, re.I):
             keep.append(line)
         elif line.strip():
             notes.append(line)

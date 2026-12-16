@@ -27,8 +27,14 @@ class Config:
     allow_online_literature: bool
     max_exec_repairs: int = 2
     model_prices: dict[str, dict[str, float]] = field(default_factory=dict)
+    enable_workspace_context: bool = True
+    repair_mode: str = "rewrite"
 
     def __post_init__(self):
+        if type(self.enable_workspace_context) is not bool:
+            raise ValueError("enable_workspace_context must be a boolean")
+        if self.repair_mode not in ("rewrite", "patch"):
+            raise ValueError("repair_mode must be rewrite or patch")
         if self.allow_online_literature:
             raise NotImplementedError("Online literature is not implemented")
         if type(self.max_exec_repairs) is not int or self.max_exec_repairs < 0:
@@ -65,7 +71,7 @@ def load_config(path: Path) -> Config:
         if values.get(name) in (None, ""):
             values[name] = os.getenv("AGENT_" + name.upper())
     for field in fields(Config):
-        if field.name in ("max_exec_repairs", "model_prices"):
+        if field.name in ("max_exec_repairs", "model_prices", "enable_workspace_context", "repair_mode"):
             continue  # Validated by Config, including when constructed directly.
         value = values.get(field.name)
         if field.type is float and type(value) is int:
