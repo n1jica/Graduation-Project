@@ -1,17 +1,24 @@
-import json
 import re
 from pathlib import Path
 from time import perf_counter
 
-from .checkpoint import checkpoint, load_prior_summary, summary, write
+from .artifacts import build_report_evidence, load_attempts, trusted_artifacts
+from .checkpoint import checkpoint, load_prior_summary, load_queries, summary, write
 from .config import Config, checked_path, input_files
 from .llm import LLM
 from .memory import update_memory
 from .reviewer import review
 from .tools.executor import execute_with_status
 from .tools.literature import Literature
+from .tools.patch import PROTOCOL as PATCH_PROTOCOL, apply_patch
+from .tools.workspace import installed_packages, workspace_digest
 
 
+OUTPUTS = (
+    "Focus each step on one scientific question or reusable artifact. Reuse successful outputs/ "
+    "tables first. Save key quantitative results as compact CSVs. Produce high-quality PNGs for "
+    "the overall study in report/images/. Exploration and preparation need no plots."
+)
 PROTOCOL = (
     "Give a brief rationale and exactly one action: "
     "<literature>keywords or file.pdf#page:fragment</literature>, "
@@ -20,9 +27,9 @@ PROTOCOL = (
     "or <<STOP>> to end this round. "
     "Local background contains only brief excerpts. Before choosing a domain model, physical "
     "or statistical formula, key feature or baseline, verify missing details in the local catalog "
-    "using <literature>keywords</literature> or <literature>paper.pdf#page</literature>. "
-    "Note: report/report.md is generated automatically after all rounds finish; during a round only "
-    "gather evidence, run analyses, and save PNG plots to report/images/. "
+    "using <literature>keywords</literature> or <literature>paper.pdf#3-5</literature>. "
+    "Do NOT ask <execution> to write report/report.md or files under code/; the framework saves "
+    "scripts in code/ and generates report/report.md automatically after all rounds finish. " + OUTPUTS + " "
     "Stop immediately after the closing tag and NEVER simulate Observation: output."
 )
 DIRECTOR_STOP = ["\nObservation:", "Observation:"]
@@ -47,6 +54,8 @@ def _ask_plain(llm, role: str, prompt: str) -> str:
     full = f"{prompt}\n\n{NO_TOOLS}"
     reply = llm.ask(role, full)
     if BAD_TOOL_TAG.search(reply):
+        if role == "report":
+            raise ValueError(f"Unexpected tool markup from report: {reply[:200]}")
         reply = llm.ask(role, f"{full}\nInvalid output contained tool XML. Rewrite as plain text only.")
         if BAD_TOOL_TAG.search(reply):
             raise ValueError(f"Unexpected tool markup from {role}: {reply[:200]}")
@@ -81,62 +90,76 @@ def direct(llm, prompt):
     return reply[:end].strip(), tool, query
 
 
-def analyze(root, cfg, llm, request, r, q):
+def analyze(root, cfg, llm, request, r, q, *, retrieved_lit=()):
     active = checked_path(root, "outputs/_procedural_active.md")
     guide = active.read_text(encoding="utf-8") if active.exists() else ""
-    files = [p.relative_to(root).as_posix() for p in input_files(root, "data")]
-    prompt = f"""Return only a complete standalone Python script, no Markdown.
-Working directory is the workspace. Read local inputs only. No network or subprocesses.
-Write ONLY to outputs/ and report/images/ (NEVER create or write files in code/; this script is already saved in code/ automatically).
-Keep the script concise (<300 lines), focused on this single request, and use n_jobs=1. Save plots as PNG. Print key results. Seed: {cfg.seed}.
+    if cfg.enable_workspace_context:
+        data = workspace_digest(root, request, attempts=load_attempts(root), max_chars=8000)
+        data += f"\nInstalled packages: {installed_packages()}"
+    else:
+        data = [p.relative_to(root).as_posix() for p in input_files(root, "data")]
+    excerpts = "\n".join(reversed(retrieved_lit))[:3000]
+    context = f"""Working directory is the workspace. Read local inputs only. No network or subprocesses.
+Write ONLY to outputs/ and report/images/ (NEVER write to code/ or report/report.md; scripts and the final report are generated automatically).
+Keep the script concise (<300 lines), use n_jobs=1. Print key results. Seed: {cfg.seed}.
+{OUTPUTS} For plots print FIGURE: images/name.png | caption
 Previous executions (details in outputs/_procedural_passive.md):
 {guide}
-Data: {files}
+Data: {data}
+Recent local excerpts:
+{excerpts}
 Request: {request}"""
-    repair = ""
+    script_prompt = "Return only a complete standalone Python script, no Markdown."
+    source = llm.ask("execution", f"{script_prompt}\n{context}")
+    patch_error = ""
     for attempt in range(cfg.max_exec_repairs + 1):
-        source = llm.ask("execution", prompt + repair)
-        source = re.sub(r"^```(?:python)?\s*|\s*```$", "", source)
+        if attempt:
+            prompt = f"""{context}
+Fix only the error. Preserve the analysis. Never drop requested features or fabricate results.
+Current script:
+{source}
+Observation:
+{obs[-4000:]}
+{patch_error}"""
+            if cfg.repair_mode == "patch":
+                reply = llm.ask("execution_repair", f"{prompt}\n{PATCH_PROTOCOL}")
+                try:
+                    source = apply_patch(source, reply)
+                except ValueError as error:
+                    patch_error = f"Patch rejected: {error}"
+                    continue
+                patch_error = ""
+            else:
+                source = llm.ask("execution", f"{prompt}\n{script_prompt}", repair=True)
+        if not attempt or cfg.repair_mode == "rewrite":
+            source = re.sub(r"^```(?:python)?\s*|\s*```$", "", source)
         suffix = f"_fix{attempt}" if attempt else ""
-        rc, obs = execute_with_status(root, cfg, source, r, q, suffix=suffix)
+        rc, obs = execute_with_status(root, cfg, source, r, q, suffix=suffix, request=request)
         if rc is None:
             return obs
         if rc == 0:
             return f"[Auto-repaired after {attempt} attempt(s)]\n{obs}" if attempt else obs
-        if attempt == cfg.max_exec_repairs:
-            return f"[Execution failed after {1 + attempt} attempts]\n{obs}"
-        repair = f"""
-Fix only the error while preserving the entire original analysis. Never silently drop
-requested features, invent fallback results or fabricate data to bypass the error.
-Failed script:
-{source}
-Observation:
-{obs[-4000:]}
-Return only the complete corrected standalone Python script, no Markdown."""
+    return f"[Execution failed after {1 + attempt} attempts]\n{obs}\n{patch_error}".rstrip()
 
 
-def _load_round_entries(root: Path, r: int) -> tuple[list[str], int, bool]:
-    folder = checked_path(root, f"da_auto_trace/round_{r:02d}")
-    if not folder.is_dir():
-        return [], 1, False
-    entries = []
+def _load_round_entries(root: Path, r: int):
+    entries, literature = [], []
     last_q = 0
-    stopped = False
-    for path in sorted(folder.glob("query_*.json")):
-        entry = json.loads(path.read_text(encoding="utf-8"))
-        last_q = int(entry["query"])
-        if entry.get("tool") == "stop":
-            stopped = True
-            break
-        block = f"{entry['director']}\nObservation:\n{entry.get('observation', '')}"
+    for entry in load_queries(root, r):
+        last_q = entry["query"]
+        if entry["tool"] == "stop":
+            return entries, literature, last_q + 1, True
+        if entry["tool"] == "literature":
+            literature.append(entry["observation"])
+        block = f"{entry['director']}\nObservation:\n{entry['observation']}"
         if entry.get("review"):
             block += f"\nReview:\n{entry['review']}"
         entries.append(block)
-    return entries, last_q + 1, stopped
+    return entries, literature, last_q + 1, False
 
 
 def run_round(root, cfg, llm, papers, r, context, resume: bool = False):
-    entries, start_q, stopped = _load_round_entries(root, r) if resume else ([], 1, False)
+    entries, literature, start_q, stopped = _load_round_entries(root, r) if resume else ([], [], 1, False)
     history = list(entries)
     if not stopped:
         for q in range(start_q, cfg.max_queries_per_round + 1):
@@ -144,16 +167,21 @@ def run_round(root, cfg, llm, papers, r, context, resume: bool = False):
                 summary_text = llm.ask("compaction", "Compress past steps, preserving evidence, "
                                        "errors and source IDs.\n" + "\n".join(history[:-1]))
                 history = [summary_text, history[-1]]
-            prompt = (f"{context}\n{PROTOCOL}\nQuery {q}/{cfg.max_queries_per_round}. "
-                      "Ensure analysis creates a PNG for the final report.\n" + "\n".join(history))
+            directory = ""
+            if cfg.enable_workspace_context:
+                directory = workspace_digest(root, context, attempts=load_attempts(root),
+                                             max_chars=2500, compact=True)
+            prompt = (f"{context}\n{directory}\n{PROTOCOL}\nQuery {q}/{cfg.max_queries_per_round}.\n"
+                      + "\n".join(history))
             reply, tool, query = direct(llm, prompt)
             if tool == "stop":
                 checkpoint(root, r, q, director=reply, tool=tool, request=query)
                 break
             if tool == "literature":
                 observation = papers.search(query)
+                literature.append(observation)
             else:
-                observation = analyze(root, cfg, llm, query, r, q)
+                observation = analyze(root, cfg, llm, query, r, q, retrieved_lit=literature)
             entries.append(f"{reply}\nObservation:\n{observation}")
             feedback = review(cfg, llm, q, "\n".join(entries))
             if feedback:
@@ -166,16 +194,25 @@ def run_round(root, cfg, llm, papers, r, context, resume: bool = False):
         llm,
         "round_report",
         f"{context}\nWrite a concise Markdown round report. Preserve exact numbers, citations, "
-        "limitations, and null results. Prefix conclusions with 'Conclusion'. Do not invent results.\n"
+        "limitations, and null results. Prefix conclusions with 'Conclusion'. Do not invent results. "
+        "Use these sections in order:\n## Findings\n## Supporting artifacts\n"
+        "## Limitations and null results\n## Superseded results\n## Failed or unresolved attempts\n"
         + "\n".join(history),
     )
 
 
-def final_report(root, llm, instructions, memory):
+def final_report(root, llm, instructions, memory, *, literature_seed="", evidence="", trusted_images=None):
     scripts = [p.name for p in input_files(root, "code") if p.suffix == ".py"]
     images = set()
-    for path in input_files(root, "report/images"):
-        if path.suffix == ".png" and path.parent == root / "report/images":
+    if trusted_images is None and (attempts := load_attempts(root)):
+        trusted_images = trusted_artifacts(root, attempts)[1]
+    if trusted_images is None:
+        paths = input_files(root, "report/images")
+    else:
+        paths = [checked_path(root, "report/" + name if name.startswith("images/") else name)
+                 for name in trusted_images]
+    for path in paths:
+        if path.suffix.lower() == ".png" and path.parent == root / "report/images":
             with path.open("rb") as file:
                 if file.read(8) != b"\x89PNG\r\n\x1a\n":
                     raise ValueError(f"Invalid PNG: {path}")
@@ -185,7 +222,13 @@ def final_report(root, llm, instructions, memory):
     report = _ask_plain(llm, "report", f"""{instructions}
 Write a Markdown paper with ## Method, ## Results and ## Discussion.
 Reference the analysis scripts {scripts}. Use Markdown images ![caption](images/name.png)
-from this list only: {sorted(images)}. Cite evidence from the empirical memory:
+from this list only: {sorted(images)}. Cite source IDs and files. Distinguish self-reported
+captions from observed results. Preserve limitations and null results.
+Local literature seed:
+{literature_seed}
+Evidence (figures, tables and retrieved excerpts):
+{evidence}
+Empirical memory:
 {memory}""")
     for name, pat in [
         ("Method", r"^#{1,6}[ \t]+(?:\d+(?:\.\d+)*\.?[ \t]+)?(?:methods?|methodology)\b"),
@@ -195,7 +238,8 @@ from this list only: {sorted(images)}. Cite evidence from the empirical memory:
         if not re.search(pat, report, re.I | re.M):
             raise ValueError(f"Missing {name} heading")
     links = {link.removeprefix("./") for link in re.findall(r"!\[[^\]]*\]\(([^)]*)\)", report)}
-    if not links or not links <= images:
+    if (not links or not links <= images
+            or re.search(r"<img\b|!\[[^\]]*\](?!\()", report, re.I)):
         raise ValueError(f"Expected existing PNG references, got {links}")
     write(root, "report/report.md", report)
 
@@ -206,6 +250,7 @@ def run(root: Path, cfg: Config, llm: LLM, resume: bool = False):
     prior_elapsed = load_prior_summary(root, llm) if resume else 0.0
     instructions = clean_instructions(checked_path(root, "INSTRUCTIONS.md").read_text(encoding="utf-8"))
     papers = Literature(root)
+    evidence = ""
     try:
         seed_path = checked_path(root, "da_auto_trace/literature_seed.md")
         if resume and seed_path.is_file():
@@ -251,6 +296,13 @@ def run(root: Path, cfg: Config, llm: LLM, resume: bool = False):
                 write(root, folder + "/round_report.md", report)
             memory = update_memory(memory, report, llm)
             write(root, folder + "/memory_after.md", memory)
-        final_report(root, llm, instructions, memory)
+        attempts = load_attempts(root)
+        excerpts = [q["observation"] for q in load_queries(root)
+                    if q["tool"] == "literature" and q["observation"] != "No local matches."]
+        evidence = build_report_evidence(root, attempts, retrieved_lit=excerpts)
+        images = trusted_artifacts(root, attempts)[1] if attempts else None
+        final_report(root, llm, instructions, memory, literature_seed=seed,
+                     evidence=evidence, trusted_images=images)
     finally:
-        summary(root, cfg, llm, start, prior_elapsed=prior_elapsed, resumed=resume)
+        summary(root, cfg, llm, start, prior_elapsed=prior_elapsed, resumed=resume,
+                report_evidence_chars=len(evidence))

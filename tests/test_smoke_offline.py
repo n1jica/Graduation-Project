@@ -420,3 +420,108 @@ def test_no_repair_on_timeout_or_denial(workspace):
         with pytest.raises(PermissionError):
             analyze(workspace, cfg, llm, "test", 1, q)
     assert llm.ask.call_count == 3
+
+
+def test_page_ranges_and_blank_pages(workspace):
+    paper = workspace / "related_work/paper.pdf"
+    writer = PdfWriter()
+    writer.append(paper)
+    writer.add_blank_page(width=300, height=200)
+    writer.append(paper)
+    writer.write(paper)
+    lit = Literature(workspace)
+    assert lit.pages["paper.pdf"][1] == ""
+    assert "[paper.pdf#1] Arithmetic mean" in lit.search("paper.pdf#1-2")
+    assert "[paper.pdf#2]" in lit.search("paper.pdf#1-2")
+    assert "paper.pdf#3" not in lit.search("paper.pdf#1-2")
+    assert "Arithmetic mean" in lit.search("paper.pdf#3")
+    assert "[paper.pdf#3:1]" in lit.search("paper.pdf#3:1")
+    excerpt = lit.read_pages("paper.pdf", 1, 3, max_chars=60)
+    assert "[TRUNCATED:" in excerpt and len(excerpt) <= 60
+    with pytest.raises(PermissionError):
+        lit.read_pages("../private.pdf", 1, 2)
+
+
+def test_structured_memory():
+    llm = Mock()
+    llm.ask.return_value = "Small sample."
+    report = """## Findings
+Slope = -2.4
+## Supporting artifacts
+table.csv, row 7
+## Limitations and null results
+No difference, p = 0.87
+## Superseded results
+Old estimate 999
+## Failed or unresolved attempts
+Traceback line 654
+"""
+    memory = update_memory("Null effect = 0\n- Old estimate 999", report, llm)
+    for line in ("Slope = -2.4", "table.csv, row 7", "No difference, p = 0.87", "Null effect = 0"):
+        assert line in memory
+    assert "999" not in memory and "654" not in memory and "Traceback" not in memory
+    assert "999" not in llm.ask.call_args.args[1]
+    numbered = "## 1. Findings\nGain = 1.2\n## 4. Superseded results\nOld estimate 999\n## 5. Failed or unresolved attempts\nError 777\n"
+    mem2 = update_memory("- Old estimate 999", numbered, llm)
+    assert "Gain = 1.2" in mem2 and "999" not in mem2 and "777" not in mem2
+
+
+def test_repair_usage_and_config():
+    cfg = load_config(CONFIG)
+    assert cfg.enable_workspace_context and cfg.repair_mode == "rewrite"
+    with pytest.raises(ValueError, match="repair_mode"):
+        replace(cfg, repair_mode="invalid")
+    cfg = replace(cfg, execution_model="worker", model_prices={"worker": {"prompt": 2, "completion": 3}})
+    client = Mock()
+    client.chat.completions.create.return_value = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="ok"))],
+        usage=SimpleNamespace(prompt_tokens=7, completion_tokens=2))
+    llm = LLM(cfg, client)
+    llm.ask("execution", "first")
+    llm.ask("execution_repair", "patch")
+    llm.ask("execution", "rewrite", repair=True)
+    assert llm.usage["execution"]["cost_usd"] == pytest.approx(20 / 1e6)
+    assert llm.usage["execution_repair"]["cost_usd"] == pytest.approx(40 / 1e6)
+    assert all(call.kwargs["model"] == "worker" for call in client.chat.completions.create.call_args_list)
+
+
+def test_resume_evidence_and_metrics(workspace):
+    cfg = replace(load_config(CONFIG), max_rounds=1, enable_exploratory_round=False, repair_mode="patch")
+
+    class RepairStub(Stub):
+        def create(self, messages, **kwargs):
+            role = messages[0]["content"].split()[-1]
+            if role == "execution_repair":
+                rejected = ("execution_repair" not in dict(self.calls))
+                self.calls.append((role, messages[1]["content"]))
+                return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
+                    content="invalid" if rejected else
+                    "<<<<<<< SEARCH\nprint(missing)\n=======\nprint(42)\n>>>>>>> REPLACE"))],
+                    usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5))
+            response = super().create(messages, **kwargs)
+            if role == "execution":
+                response.choices[0].message.content += (
+                    "\nopen('outputs/means.csv', 'w').write('mean\\n3.5\\n')\nprint(missing)")
+            return response
+
+    partial = Stub(["<literature>paper.pdf#1</literature>"])
+    with pytest.raises(StopIteration):
+        run(workspace, cfg, LLM(cfg, partial))
+    stub = RepairStub(["<execution>Estimate mean</execution>", "<<STOP>>"])
+    run(workspace, cfg, LLM(cfg, stub), resume=True)
+    prompts = dict(stub.calls)
+    assert "sample.csv" in prompts["director"] and "Installed packages" in prompts["execution"]
+    assert "[paper.pdf#1] Arithmetic mean" in prompts["execution"]
+    assert "## Failed or unresolved attempts" in prompts["round_report"]
+    assert all(s in prompts["report"] for s in (
+        "Background [paper.pdf#1:1]", "[paper.pdf#1] Arithmetic mean", "means.csv", "r01_q02_fix2.py"))
+    path = workspace / "da_auto_trace/run_summary.json"
+    metrics = json.loads(path.read_text())["metrics"]
+    assert metrics["execution_attempts"] == 2 and metrics["execution_first_pass_rate"] == 0
+    assert metrics["repair_success_rate"] == 0.5 and metrics["failed_attempts_with_outputs"] == 1
+    assert metrics["literature_queries"] == 1 and metrics["report_evidence_chars"] > 0
+    resumed = Stub([])
+    run(workspace, cfg, LLM(cfg, resumed), resume=True)
+    assert resumed.calls == [("report", prompts["report"])]
+    metrics["report_evidence_chars"] *= 2
+    assert json.loads(path.read_text())["metrics"] == metrics

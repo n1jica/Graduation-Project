@@ -1,10 +1,14 @@
 import ast
 import inspect
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path, PureWindowsPath
+from time import time_ns
 
+from ..artifacts import internal
+from ..checkpoint import write
 from ..config import Config, checked_path, input_files
 
 
@@ -140,7 +144,7 @@ def _snapshot(root: Path, *folders: str) -> dict:
     for folder in folders:
         for path in input_files(root, folder):
             stat = path.stat()
-            result[path.relative_to(root).as_posix()] = (stat.st_mtime_ns, stat.st_size)
+            result[path.relative_to(root).as_posix()] = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
     return result
 
 
@@ -149,12 +153,24 @@ def execute(root: Path, cfg: Config, source: str, round_no: int, query_no: int) 
 
 
 def execute_with_status(root: Path, cfg: Config, source: str, round_no: int,
-                        query_no: int, suffix: str = "") -> tuple[int | None, str]:
+                        query_no: int, suffix: str = "", request: str = "") -> tuple[int | None, str]:
     root = root.resolve()
-    _preflight(source, root)
+    script = checked_path(root, f"code/r{round_no:02d}_q{query_no:02d}{suffix}.py")
+    stamp = time_ns()
+    if script.exists():
+        script = checked_path(root, script.with_stem(f"{script.stem}_{stamp}"))
+    attempt_id = f"{stamp}_{script.stem}"
+    record = f"da_auto_trace/round_{round_no:02d}/attempts/{attempt_id}.json"
+    attempt = dict(attempt_id=attempt_id, round=round_no, query=query_no, script=script.name,
+                   request=request, repair=bool(suffix))
+    try:
+        _preflight(source, root)
+    except PermissionError:
+        write(root, record, dict(attempt, returncode=None, changed=[], stdout_figures={},
+                                 error="PermissionError during preflight"))
+        raise
     for folder in ("code", "outputs", "report/images"):
         checked_path(root, folder).mkdir(parents=True, exist_ok=True)
-    script = checked_path(root, f"code/r{round_no:02d}_q{query_no:02d}{suffix}.py")
     before = _snapshot(root, "data", "related_work")
     previous = _snapshot(root, "outputs", "report/images")
     guard = inspect.getsource(_is_devnull) + "\n" + inspect.getsource(_install_guard)
@@ -176,16 +192,21 @@ def execute_with_status(root: Path, cfg: Config, source: str, round_no: int,
         rc = None
         status = f"returncode=None TimeoutExpired: {error}"
         stdout, stderr = error.stdout or b"", error.stderr or b""
-    finally:
-        if before != _snapshot(root, "data", "related_work"):
-            raise RuntimeError("Read-only inputs changed during execution")
     stderr = stderr.decode("utf-8", errors="replace")
-    if "DA_AUTO_DENIED:" in stderr:
-        raise PermissionError(stderr)
-    changed = [name for name, stat in _snapshot(root, "outputs", "report/images").items()
-               if previous.get(name) != stat and not name.startswith("outputs/.mpl/")]
-    header = f"{script.name}: {status}\nNew or updated files: {changed}"
     stdout = stdout.decode("utf-8", errors="replace")
+    tampered = before != _snapshot(root, "data", "related_work")
+    denied = "DA_AUTO_DENIED:" in stderr
+    changed = [name for name, stat in _snapshot(root, "outputs", "report/images").items()
+               if previous.get(name) != stat and not internal(Path(name))]
+    figures = {k: v.strip() for k, v in re.findall(r"(?m)^FIGURE:[ \t]*(?:report/)?(images/[^|\r\n]+?\.png)[ \t]*\|[ \t]*(.*)$", stdout)}
+    if tampered or denied:
+        attempt["error"] = "Read-only inputs changed" if tampered else "PermissionError"
+    write(root, record, dict(attempt, returncode=rc, changed=changed, stdout_figures=figures))
+    if tampered:
+        raise RuntimeError("Read-only inputs changed during execution")
+    if denied:
+        raise PermissionError(stderr)
+    header = f"{script.name}: {status}\nNew or updated files: {changed}"
     details = f"{header}\nstdout:\n{stdout}\nstderr:\n{stderr}"
     passive = checked_path(root, "outputs/_procedural_passive.md")
     with passive.open("a", encoding="utf-8") as log:
